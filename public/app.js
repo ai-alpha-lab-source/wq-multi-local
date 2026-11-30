@@ -111,8 +111,25 @@ function renderState(state) {
   document.getElementById('kpiPromising').textContent = state.totalPromising;
   document.getElementById('kpiPassed').textContent = state.totalPassed;
   document.getElementById('kpiMemory').textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
+  const isSingleAccount = state.maxAccounts === 1;
+  document.getElementById('appMainTitle').textContent = isSingleAccount
+    ? 'WorldQuant Brain Personal Agent'
+    : 'WorldQuant Brain Multi-Account Agent';
+  document.getElementById('appSubtitle').textContent = isSingleAccount
+    ? 'Personal Classic Engine • Single Account (Up to 3 Concurrent Slots)'
+    : 'Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)';
+  document.getElementById('kpiAccountsSub').textContent = isSingleAccount
+    ? 'Personal single account'
+    : 'Max 10 local accounts';
   const memSub = document.getElementById('kpiMemorySub');
-  if (memSub) memSub.textContent = state.settings?.sharedMemory ? 'Global shared across IDs' : 'Per-account separate';
+  if (memSub) {
+    memSub.textContent = isSingleAccount
+      ? 'Stored in tablet memory'
+      : (state.settings?.sharedMemory ? 'Global shared across IDs' : 'Per-account separate');
+  }
+  const sharedWrap = document.getElementById('sharedMemoryWrap');
+  if (sharedWrap) sharedWrap.classList.toggle('hidden', isSingleAccount);
+
   const memLbl = document.getElementById('memoryCountLabel');
   if (memLbl) memLbl.textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
   const lockBtn = document.getElementById('btnLockDashboard');
@@ -121,8 +138,28 @@ function renderState(state) {
   if (pinLbl) pinLbl.textContent = state.pinEnabled ? '(Active — Protected)' : '(Not set)';
   if (state.ota) renderOtaState(state.ota);
   if (state.access) renderAccessState(state.access);
-  document.getElementById('accountCountLabel').textContent = state.totalAccounts;
-  document.getElementById('btnOpenAddAccount').disabled = state.totalAccounts >= state.maxAccounts;
+
+  const headingEl = document.getElementById('accountsHeading');
+  if (headingEl) {
+    headingEl.innerHTML = isSingleAccount
+      ? `My WorldQuant Account (<span id="accountCountLabel">${state.totalAccounts}</span>/1)`
+      : `Configured Accounts (<span id="accountCountLabel">${state.totalAccounts}</span>/${state.maxAccounts})`;
+  }
+  const subEl = document.getElementById('accountsSubtext');
+  if (subEl && isSingleAccount) {
+    subEl.innerHTML = 'Sign in with your own WorldQuant Brain account. Click <strong>Open Dashboard</strong> to customize categories, settings &amp; expressions.';
+  }
+
+  const addBtn = document.getElementById('btnOpenAddAccount');
+  if (isSingleAccount) {
+    addBtn.textContent = '+ Connect Account';
+    addBtn.style.display = state.totalAccounts >= 1 ? 'none' : 'inline-flex';
+    addBtn.disabled = state.totalAccounts >= 1;
+  } else {
+    addBtn.textContent = '+ Add Account';
+    addBtn.style.display = 'inline-flex';
+    addBtn.disabled = state.totalAccounts >= state.maxAccounts;
+  }
 
   renderAccounts(state.accounts);
   renderLiveSlots(state.activeSlots);
@@ -145,7 +182,10 @@ function formatAccountModeBadge(acc) {
 function renderAccounts(accounts) {
   const grid = document.getElementById('accountsGrid');
   if (!accounts || accounts.length === 0) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">No accounts added yet. Click <strong>+ Add Account</strong> to add up to 10 WorldQuant Brain accounts.</div>`;
+    const emptyMsg = currentState?.maxAccounts === 1
+      ? 'No account connected yet. Click <strong>+ Connect Account</strong> to sign in with your WorldQuant Brain account.'
+      : 'No accounts added yet. Click <strong>+ Add Account</strong> to add up to 10 WorldQuant Brain accounts.';
+    grid.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">${emptyMsg}</div>`;
     return;
   }
 
@@ -271,7 +311,9 @@ window.openEditAccount = (id) => {
 };
 
 document.getElementById('btnOpenAddAccount').addEventListener('click', () => {
-  document.getElementById('modalTitle').textContent = 'Add WorldQuant Account';
+  document.getElementById('modalTitle').textContent = currentState?.maxAccounts === 1
+    ? 'Connect WorldQuant Account'
+    : 'Add WorldQuant Account';
   document.getElementById('accEditId').value = '';
   document.getElementById('accLabel').value = '';
   document.getElementById('accEmail').value = '';

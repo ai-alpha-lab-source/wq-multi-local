@@ -2,7 +2,7 @@
 import { ClassicExpressionGenerator, DEFAULT_DAYS, MATRIX_OPERATORS } from '../../src/expression-generator.js';
 import { TinyEventEmitter, randomHex, toBase64, sha256Hex, nativeFetch } from './platform.js';
 
-export const MAX_ACCOUNTS = 10;
+export const MAX_ACCOUNTS = 1;
 
 function getLocalDateKey(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
@@ -1530,7 +1530,11 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
   }
 
   addAccount({ label, email, password, maxConcurrent = 3, enabled = true }) {
-    if (this.accountsConfig.length >= MAX_ACCOUNTS) throw new Error(`Maximum of ${MAX_ACCOUNTS} accounts reached.`);
+    if (this.accountsConfig.length >= MAX_ACCOUNTS) {
+      throw new Error(MAX_ACCOUNTS === 1
+        ? 'Personal app supports 1 WorldQuant Brain account. Edit or remove your existing account to switch.'
+        : `Maximum of ${MAX_ACCOUNTS} accounts reached.`);
+    }
     const cleanEmail = (email || '').trim();
     const cleanPassword = (password || '').trim();
     if (!cleanEmail || !cleanPassword) throw new Error('Email and password are required.');

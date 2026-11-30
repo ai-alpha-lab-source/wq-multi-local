@@ -19,8 +19,8 @@
     <div class="brand">
       <div class="brand-badge">WQ</div>
       <div>
-        <h1>WorldQuant Brain Multi-Account Agent</h1>
-        <span class="subtitle">Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)</span>
+        <h1 id="appMainTitle">WorldQuant Brain Multi-Account Agent</h1>
+        <span id="appSubtitle" class="subtitle">Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)</span>
       </div>
     </div>
     <div class="global-controls">
@@ -40,7 +40,7 @@
     <div class="kpi-card">
       <span class="kpi-label">Accounts Active</span>
       <strong id="kpiAccounts" class="kpi-val">0 / 0</strong>
-      <span class="kpi-sub">Max 10 local accounts</span>
+      <span id="kpiAccountsSub" class="kpi-sub">Max 10 local accounts</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">Live Sim Slots</span>
@@ -94,8 +94,8 @@
       <div id="accountsOverview">
         <div class="panel-header">
           <div>
-            <h2>Configured Accounts (<span id="accountCountLabel">0</span>/10)</h2>
-            <p class="muted">Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.</p>
+            <h2 id="accountsHeading">Configured Accounts (<span id="accountCountLabel">0</span>/<span id="maxAccountsLabel">10</span>)</h2>
+            <p id="accountsSubtext" class="muted">Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.</p>
           </div>
           <div class="panel-actions">
             <button id="btnClearQueues" class="btn btn-secondary">🧹 Clear All Queues</button>
@@ -414,7 +414,7 @@
           <div class="form-row checkboxes">
             <label class="inline-check"><input type="checkbox" id="setAutoPilot" checked /> Auto-Pilot Dataset Exploration</label>
             <label class="inline-check"><input type="checkbox" id="setIncludeInverted" /> Also generate Inverted (-1 * expr)</label>
-            <label class="inline-check"><input type="checkbox" id="setSharedMemory" /> Share Alpha Memory across all accounts (OFF = each ID keeps separate memory)</label>
+            <label id="sharedMemoryWrap" class="inline-check"><input type="checkbox" id="setSharedMemory" /> Share Alpha Memory across all accounts (OFF = each ID keeps separate memory)</label>
           </div>
           <div class="form-row">
             <label>Lookback Days (comma-separated, &lt; 500)
