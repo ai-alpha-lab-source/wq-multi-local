@@ -273,6 +273,10 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/memory\/clear$/)) && upperMethod === 'POST') {
       return { success: true, ...manager.clearAccountMemory(match[1]) };
     }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/simulated-fields$/)) && upperMethod === 'GET') {
+      const r = manager.getRunner(match[1]);
+      return { success: true, fields: r.getSimulatedFieldSummary() };
+    }
 
     // Global controls
     if (pathname === '/api/start-all' && upperMethod === 'POST') {
@@ -336,23 +340,32 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
       if (!q.dataset) throw makeHttpError(400, { error: 'dataset is required' });
       const runner = manager.getAnyConnectedRunner(q.accountId);
       const settings = runner.getEffectiveSettings();
-      const targetLimit = Math.min(Math.max(Number(q.limit || 50), 1), 200);
-      let offset = Math.max(Number(q.offset || 0), 0);
+      const targetLimit = Math.min(Math.max(Number(q.limit || 50), 1), 1000);
+      const startOffset = Math.max(Number(q.offset || 0), 0);
+      let offset = startOffset;
       const order = q.order || settings.fieldOrder || '-alphaCount';
+      const search = q.search ? String(q.search).trim() : '';
       const all = [];
+      let totalCount = 0;
       while (all.length < targetLimit) {
-        const batch = await runner.client.getDataFields(q.dataset, {
+        const page = await runner.client.getDataFieldsPage(q.dataset, {
           region: q.region || settings.region,
           universe: q.universe || settings.universe,
           delay: q.delay !== undefined ? Number(q.delay) : settings.delay,
           order,
+          search,
           limit: Math.min(50, targetLimit - all.length),
           offset
         });
-        if (!Array.isArray(batch) || batch.length === 0) break;
+        totalCount = Math.max(totalCount, Number(page.count || 0));
+        const batch = page.results || [];
+        if (batch.length === 0) break;
         all.push(...batch);
         offset += batch.length;
-        if (batch.length < 50) break;
+        if (batch.length < 50 || (totalCount > 0 && offset >= totalCount)) break;
+      }
+      if (q.withMeta === '1') {
+        return { success: true, count: Math.max(totalCount, all.length + startOffset), offset: startOffset, fields: all };
       }
       return all;
     }

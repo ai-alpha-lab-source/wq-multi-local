@@ -221,24 +221,38 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
   }
 
   async getDatasets(categoryId, options = {}) {
-    const params = new URLSearchParams({
-      limit: String(options.limit || 50),
-      delay: String(options.delay ?? 1),
-      instrumentType: 'EQUITY',
-      region: options.region || 'USA',
-      universe: options.universe || 'TOP3000'
-    });
-    if (categoryId) params.set('category', categoryId);
-    const res = await this.request(`/data-sets?${params.toString()}`);
-    if (!res.ok) throw new Error(`Failed to fetch datasets (${res.status}): ${await res.text()}`);
-    const data = await res.json();
-    const list = data.results || [];
+    const pageLimit = Math.min(Number(options.limit || 50), 50);
+    const maxItems = Math.min(Number(options.maxItems || 250), 500);
+    const all = [];
+    let offset = 0;
+
+    while (all.length < maxItems) {
+      const params = new URLSearchParams({
+        limit: String(pageLimit),
+        offset: String(offset),
+        delay: String(options.delay ?? 1),
+        instrumentType: 'EQUITY',
+        region: options.region || 'USA',
+        universe: options.universe || 'TOP3000'
+      });
+      if (categoryId) params.set('category', categoryId);
+      const res = await this.request(`/data-sets?${params.toString()}`);
+      if (!res.ok) throw new Error(`Failed to fetch datasets (${res.status}): ${await res.text()}`);
+      const data = await res.json();
+      const batch = Array.isArray(data.results) ? data.results : [];
+      if (batch.length === 0) break;
+      all.push(...batch);
+      offset += batch.length;
+      const total = Number(data.count || 0);
+      if (batch.length < pageLimit || (total > 0 && offset >= total)) break;
+    }
+
     // Sort datasets so highest alphaCount datasets appear first cleanly
-    return list.sort((a, b) => Number(b.alphaCount || 0) - Number(a.alphaCount || 0));
+    return all.sort((a, b) => Number(b.alphaCount || 0) - Number(a.alphaCount || 0));
   }
 
-  async getDataFields(datasetId, options = {}) {
-    const limit = Math.min(Number(options.limit || 30), 50);
+  async getDataFieldsPage(datasetId, options = {}) {
+    const limit = Math.min(Number(options.limit || 50), 50);
     const offset = Math.max(Number(options.offset || 0), 0);
     const params = new URLSearchParams({
       'dataset.id': datasetId,
@@ -250,10 +264,18 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       limit: String(limit),
       offset: String(offset)
     });
+    if (options.search) params.set('search', String(options.search).trim());
     const res = await this.request(`/data-fields?${params.toString()}`);
     if (!res.ok) throw new Error(`Failed to fetch fields for ${datasetId} (${res.status}): ${await res.text()}`);
     const data = await res.json();
-    return data.results || [];
+    const results = Array.isArray(data.results) ? data.results : [];
+    const count = Number.isFinite(Number(data.count)) ? Number(data.count) : results.length;
+    return { results, count };
+  }
+
+  async getDataFields(datasetId, options = {}) {
+    const page = await this.getDataFieldsPage(datasetId, { limit: Math.min(Number(options.limit || 30), 50), ...options });
+    return page.results;
   }
 
   async postSimulation(expression, customSettings = {}) {
@@ -903,9 +925,36 @@ export class TabletAccountRunner extends TinyEventEmitter {
       operators: Array.isArray(this.customSettings.operators) ? [...this.customSettings.operators] : [...(base.operators || [])],
       categories: Array.isArray(this.customSettings.categories) ? [...this.customSettings.categories] : [...(base.categories || [])],
       datasets: Array.isArray(this.customSettings.datasets) ? [...this.customSettings.datasets] : [...(base.datasets || [])],
+      selectedFieldsByDataset: this.customSettings.selectedFieldsByDataset && typeof this.customSettings.selectedFieldsByDataset === 'object'
+        ? { ...this.customSettings.selectedFieldsByDataset }
+        : { ...(base.selectedFieldsByDataset || {}) },
+      selectedFieldTypes: this.customSettings.selectedFieldTypes && typeof this.customSettings.selectedFieldTypes === 'object'
+        ? { ...this.customSettings.selectedFieldTypes }
+        : { ...(base.selectedFieldTypes || {}) },
       fieldOrder: this.customSettings.fieldOrder || base.fieldOrder || '-alphaCount',
       maxFieldsPerDataset: Math.max(Number(this.customSettings.maxFieldsPerDataset ?? base.maxFieldsPerDataset ?? 0) || 0, 0)
     };
+  }
+
+  getSimulatedFieldSummary() {
+    const byField = {};
+    for (const item of this.history) {
+      const fid = item?.fieldId;
+      if (!fid || fid === 'synced' || fid === 'custom_expr') continue;
+      if (!byField[fid]) {
+        byField[fid] = { count: 0, passed: 0, promising: 0, bestSharpe: null };
+      }
+      const stat = byField[fid];
+      stat.count++;
+      if (item.passed) stat.passed++;
+      if (item.sharpe != null) {
+        if (item.sharpe > 1.0) stat.promising++;
+        if (stat.bestSharpe === null || Number(item.sharpe) > stat.bestSharpe) {
+          stat.bestSharpe = Number(item.sharpe);
+        }
+      }
+    }
+    return byField;
   }
 
   getEffectiveAutoPilot() {
@@ -1264,7 +1313,8 @@ export class TabletAccountRunner extends TinyEventEmitter {
 
       let attempts = 0;
       let found = 0;
-      while (found === 0 && attempts < 15 && this.status === 'RUNNING' && version === this._explorationVersion) {
+      const maxAttempts = Math.max(25, this.categories.length + 5);
+      while (found === 0 && attempts < maxAttempts && this.status === 'RUNNING' && version === this._explorationVersion) {
         attempts++;
         if (this.currentCategoryIdx >= this.categories.length) {
           this.currentCategoryIdx = 0;
@@ -1280,9 +1330,44 @@ export class TabletAccountRunner extends TinyEventEmitter {
         if (this.currentDatasetIdx < this.datasets.length) {
           const ds = this.datasets[this.currentDatasetIdx];
           let dsDone = false;
+          const pinnedFieldIds = Array.isArray(settings.selectedFieldsByDataset?.[ds.id]) && settings.selectedFieldsByDataset[ds.id].length > 0
+            ? settings.selectedFieldsByDataset[ds.id]
+            : null;
+          const fieldTypesMap = settings.selectedFieldTypes || {};
 
           try {
             while (found < 30 && this.status === 'RUNNING' && version === this._explorationVersion) {
+              if (pinnedFieldIds) {
+                const slice = pinnedFieldIds.slice(this.currentFieldOffset, this.currentFieldOffset + 50);
+                if (slice.length === 0) {
+                  dsDone = true;
+                  break;
+                }
+                let consumed = 0;
+                for (const rawFid of slice) {
+                  const fid = typeof rawFid === 'object' ? rawFid.id : rawFid;
+                  const ftype = (typeof rawFid === 'object' ? rawFid.type : null) || fieldTypesMap[fid] || 'MATRIX';
+                  consumed++;
+                  if (!fid) continue;
+                  const fullField = { id: fid, type: ftype, dataset: ds, category: cat };
+                  const exprs = this.generator.generateForField(fullField, settings);
+                  const unsimulated = exprs.filter(e => !this.isAlreadyMemorized(e.code, e.settings));
+                  this.dedupRegistry.markFieldExplored(fullField.id);
+                  if (unsimulated.length > 0) {
+                    const added = this.addExpressionsToQueue(unsimulated);
+                    found += added;
+                    if (found >= 30) break;
+                  }
+                }
+                this.currentFieldOffset += consumed;
+                if (this.currentFieldOffset >= pinnedFieldIds.length) {
+                  dsDone = true;
+                  break;
+                }
+                if (found >= 30) break;
+                continue;
+              }
+
               if (maxFields > 0 && this.currentFieldOffset >= maxFields) {
                 dsDone = true;
                 break;
@@ -1643,6 +1728,8 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       operators: MATRIX_OPERATORS.map(o => o.id),
       categories: [],
       datasets: [],
+      selectedFieldsByDataset: {},
+      selectedFieldTypes: {},
       fieldOrder: '-alphaCount',
       maxFieldsPerDataset: 0,
       sharedMemory: false,
@@ -1936,6 +2023,23 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
     if (Array.isArray(s.datasets)) {
       out.datasets = Array.from(new Set(s.datasets.map(d => String(d).trim()).filter(Boolean)));
     }
+    if (s.selectedFieldsByDataset && typeof s.selectedFieldsByDataset === 'object') {
+      const cleanMap = {};
+      for (const [dsId, arr] of Object.entries(s.selectedFieldsByDataset)) {
+        const cleanDs = String(dsId || '').trim();
+        if (!cleanDs || !Array.isArray(arr)) continue;
+        const ids = Array.from(new Set(arr.map(x => String(typeof x === 'object' ? x?.id : x || '').trim()).filter(Boolean)));
+        if (ids.length > 0) cleanMap[cleanDs] = ids;
+      }
+      out.selectedFieldsByDataset = cleanMap;
+    }
+    if (s.selectedFieldTypes && typeof s.selectedFieldTypes === 'object') {
+      const cleanTypes = {};
+      for (const [fid, t] of Object.entries(s.selectedFieldTypes)) {
+        if (fid && (t === 'MATRIX' || t === 'VECTOR')) cleanTypes[String(fid)] = t;
+      }
+      out.selectedFieldTypes = cleanTypes;
+    }
     return out;
   }
 
@@ -1954,6 +2058,7 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       Number(prev.maxFieldsPerDataset || 0) !== Number(next.maxFieldsPerDataset || 0) ||
       JSON.stringify(prev.categories || []) !== JSON.stringify(next.categories || []) ||
       JSON.stringify(prev.datasets || []) !== JSON.stringify(next.datasets || []) ||
+      JSON.stringify(prev.selectedFieldsByDataset || {}) !== JSON.stringify(next.selectedFieldsByDataset || {}) ||
       JSON.stringify(prev.days || []) !== JSON.stringify(next.days || []) ||
       JSON.stringify(prev.operators || []) !== JSON.stringify(next.operators || []) ||
       Boolean(prev.includeInverted) !== Boolean(next.includeInverted)

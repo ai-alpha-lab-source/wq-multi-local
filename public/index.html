@@ -36,7 +36,7 @@
     </div>
   </header>
 
-  <section class="kpi-grid">
+  <section id="mainKpiGrid" class="kpi-grid">
     <div id="kpiCardAccounts" class="kpi-card">
       <span class="kpi-label">Accounts Active</span>
       <strong id="kpiAccounts" class="kpi-val">0 / 0</strong>
@@ -129,7 +129,7 @@
 
         <div id="wsErrorBanner" class="acc-err hidden" style="margin-bottom: 12px;"></div>
 
-        <div class="ws-kpi-strip">
+        <div id="wsKpiStrip" class="ws-kpi-strip">
           <div class="ws-kpi"><span class="acc-stat-lbl">Slots</span><strong id="wsKpiSlots">0/3</strong></div>
           <div class="ws-kpi"><span class="acc-stat-lbl">Queue</span><strong id="wsKpiQueue">0</strong></div>
           <div class="ws-kpi"><span class="acc-stat-lbl">Today Sims</span><strong id="wsKpiTodaySims">0</strong></div>
@@ -139,7 +139,14 @@
           <div class="ws-kpi"><span class="acc-stat-lbl">Account Memory</span><strong id="wsKpiMemory">0</strong></div>
         </div>
 
-        <div class="ws-grid">
+        <div id="wsSubTabs" class="ws-subtabs hidden">
+          <button type="button" class="ws-subtab active" data-ws-tab="settings">⚙ Settings</button>
+          <button type="button" class="ws-subtab" data-ws-tab="studio">🧠 Data Studio</button>
+          <button type="button" class="ws-subtab" data-ws-tab="queue">⚡ Queue &amp; Slots</button>
+          <button type="button" class="ws-subtab" data-ws-tab="logs">📜 Live Logs</button>
+        </div>
+
+        <div id="wsGridWrap" class="ws-grid">
           <!-- Per-Account Settings -->
           <form id="wsSettingsForm" class="card">
             <div class="panel-header" style="margin-bottom: 10px;">
@@ -217,20 +224,6 @@
                 <div id="wsOperatorsCheckboxes" class="ops-grid"></div>
               </div>
               <div class="form-row">
-                <div>
-                  <div class="cat-header">
-                    <label style="margin:0;">Data Categories / Fields <span class="muted">(none checked = scan all)</span></label>
-                    <div class="panel-actions">
-                      <button type="button" id="btnWsLoadLiveCategories" class="btn btn-secondary btn-sm">🔄 Load from Brain</button>
-                      <button type="button" id="btnWsSelectAllCategories" class="btn btn-secondary btn-sm">Select All</button>
-                      <button type="button" id="btnWsClearCategories" class="btn btn-secondary btn-sm">Scan All</button>
-                    </div>
-                  </div>
-                  <div id="wsCategoriesCheckboxes" class="ops-grid"></div>
-                  <input type="text" id="wsCustomCategories" style="margin-top:8px;" placeholder="Optional extra category IDs (comma-separated)" />
-                </div>
-              </div>
-              <div class="form-row">
                 <label>Field Priority Order
                   <select id="wsFieldOrder">
                     <option value="-alphaCount">Most Alphas First (-alphaCount)</option>
@@ -240,48 +233,58 @@
                   </select>
                 </label>
                 <label>Top Fields per Dataset (0 = All)
-                  <input type="number" id="wsMaxFieldsPerDataset" min="0" max="5000" step="10" value="0" placeholder="e.g. 100 or 150 (0 = All)" />
+                  <input type="number" id="wsMaxFieldsPerDataset" min="0" max="5000" step="10" value="0" placeholder="e.g. 100 or 200 (0 = All)" />
                 </label>
               </div>
-              <div class="form-row">
+
+              <div id="wsScopeSummaryCard" class="scope-summary-card hidden">
                 <div>
-                  <div class="cat-header">
-                    <label style="margin:0;">Sub-Datasets Priority <span class="muted">(check &amp; order which dataset runs first)</span></label>
-                    <div class="panel-actions">
-                      <button type="button" id="btnWsLoadDatasets" class="btn btn-secondary btn-sm">🔄 Load Sub-Datasets</button>
-                      <button type="button" id="btnWsClearDatasets" class="btn btn-secondary btn-sm">Scan All Datasets</button>
+                  <div class="scope-summary-title">Active Categories, Datasets &amp; Fields</div>
+                  <div id="wsScopeSummaryText" class="muted">Scanning all Brain categories</div>
+                </div>
+                <button type="button" id="btnOpenDataStudioFromSettings" class="btn btn-primary btn-sm">🧠 Open Data Studio →</button>
+              </div>
+
+              <div id="wsManualDataPickerWrap">
+                <div class="form-row">
+                  <div>
+                    <div class="cat-header">
+                      <label style="margin:0;">Data Categories / Fields <span class="muted">(none checked = scan all)</span></label>
+                      <div class="panel-actions">
+                        <button type="button" id="btnWsLoadLiveCategories" class="btn btn-secondary btn-sm">🔄 Load from Brain</button>
+                        <button type="button" id="btnWsSelectAllCategories" class="btn btn-secondary btn-sm">Select All</button>
+                        <button type="button" id="btnWsClearCategories" class="btn btn-secondary btn-sm">Scan All</button>
+                      </div>
                     </div>
+                    <div id="wsCategoriesCheckboxes" class="ops-grid"></div>
+                    <input type="text" id="wsCustomCategories" style="margin-top:8px;" placeholder="Optional extra category IDs (comma-separated)" />
                   </div>
-                  <div id="wsDatasetsList" class="list-box" style="max-height:200px; margin-top:6px;">
-                    <div class="empty-state" style="padding:10px;">Select category above &amp; click "Load Sub-Datasets" to choose/order datasets (shows alpha count &amp; field count).</div>
+                </div>
+                <div class="form-row">
+                  <div>
+                    <div class="cat-header">
+                      <label style="margin:0;">Sub-Datasets Priority <span class="muted">(check &amp; order which dataset runs first)</span></label>
+                      <div class="panel-actions">
+                        <button type="button" id="btnWsLoadDatasets" class="btn btn-secondary btn-sm">🔄 Load Sub-Datasets</button>
+                        <button type="button" id="btnWsClearDatasets" class="btn btn-secondary btn-sm">Scan All Datasets</button>
+                      </div>
+                    </div>
+                    <div id="wsDatasetsList" class="list-box" style="max-height:200px; margin-top:6px;">
+                      <div class="empty-state" style="padding:10px;">Select category above &amp; click "Load Sub-Datasets" to choose/order datasets (shows alpha count &amp; field count).</div>
+                    </div>
+                    <input type="text" id="wsCustomDatasets" style="margin-top:8px;" placeholder="Selected/Priority Dataset IDs (comma-separated, runs in order)" />
                   </div>
-                  <input type="text" id="wsCustomDatasets" style="margin-top:8px;" placeholder="Selected/Priority Dataset IDs (comma-separated, runs in order)" />
                 </div>
               </div>
             </div>
-            <button type="submit" class="btn btn-primary">Save Account Settings</button>
+            <button type="submit" class="btn btn-primary" style="margin-top:6px;">💾 Save Account Settings</button>
           </form>
 
-          <!-- Per-Account Expressions & Queue -->
-          <div style="display:flex; flex-direction:column; gap:16px;">
+          <!-- Per-Account Expressions, Slots & Queue -->
+          <div id="wsPanelQueue" style="display:flex; flex-direction:column; gap:16px;">
             <div class="card">
-              <h2>Expressions to Run on This Account</h2>
-              <p class="muted" style="margin-bottom:8px;">Paste custom FASTEXPR formulas (one per line) to run specifically on this account using its settings &amp; Alpha Memory.</p>
-              <textarea id="wsRawExpressions" rows="5" placeholder="e.g.&#10;ts_rank(close, 30)&#10;ts_zscore(fnd6_ebitda / assets, 120)"></textarea>
-              <div class="panel-actions" style="margin-top:10px;">
-                <button type="button" id="btnWsQueueExprs" class="btn btn-primary">▶ Queue Expressions</button>
-              </div>
-
-              <div class="section-divider" style="margin:16px 0;"></div>
-              <h3 style="font-size:14px; margin-bottom:8px;">Or Sweep a Single Data Field ID</h3>
-              <div class="filter-bar">
-                <input type="text" id="wsManualFieldId" placeholder="e.g. close, fnd6_assets" style="flex:1;" />
-                <select id="wsManualFieldType">
-                  <option value="MATRIX">MATRIX</option>
-                  <option value="VECTOR">VECTOR</option>
-                </select>
-                <button type="button" id="btnWsQueueField" class="btn btn-secondary">+ Queue Field</button>
-              </div>
+              <h2 style="margin-bottom:10px;">Live Slots (This Account)</h2>
+              <div id="wsLiveSlots" class="slots-grid" style="grid-template-columns: 1fr;"></div>
             </div>
 
             <div class="card">
@@ -293,36 +296,162 @@
             </div>
 
             <div class="card">
-              <h2 style="margin-bottom:10px;">Live Slots (This Account)</h2>
-              <div id="wsLiveSlots" class="slots-grid" style="grid-template-columns: 1fr;"></div>
+              <h2>Expressions to Run on This Account</h2>
+              <p class="muted" style="margin-bottom:8px;">Paste custom FASTEXPR formulas (one per line) to run specifically on this account using its settings &amp; Alpha Memory.</p>
+              <textarea id="wsRawExpressions" rows="4" placeholder="e.g.&#10;ts_rank(close, 30)&#10;ts_zscore(fnd6_ebitda / assets, 120)"></textarea>
+              <div class="panel-actions" style="margin-top:10px;">
+                <button type="button" id="btnWsQueueExprs" class="btn btn-primary">▶ Queue Expressions</button>
+              </div>
+
+              <div class="section-divider" style="margin:14px 0;"></div>
+              <h3 style="font-size:14px; margin-bottom:8px;">Or Sweep a Single Data Field ID</h3>
+              <div class="filter-bar">
+                <input type="text" id="wsManualFieldId" placeholder="e.g. close, fnd6_assets" style="flex:1;" />
+                <select id="wsManualFieldType">
+                  <option value="MATRIX">MATRIX</option>
+                  <option value="VECTOR">VECTOR</option>
+                </select>
+                <button type="button" id="btnWsQueueField" class="btn btn-secondary">+ Queue Field</button>
+              </div>
+            </div>
+
+            <div id="wsRecentSimsCard" class="card">
+              <div class="panel-header" style="margin-bottom:10px;">
+                <h2 style="margin:0;">Recent Simulations (This Account)</h2>
+                <button type="button" id="btnWsRefreshHistory" class="btn btn-secondary btn-sm">Refresh</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Sharpe</th>
+                      <th>Fitness</th>
+                      <th>Turnover</th>
+                      <th>Formula</th>
+                      <th>Dataset / Field</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wsHistoryBody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="section-divider"></div>
-        <div class="panel-header">
-          <h2>Recent Simulations (This Account)</h2>
-          <button type="button" id="btnWsRefreshHistory" class="btn btn-secondary btn-sm">Refresh</button>
+        <!-- DRILL-DOWN BRAIN DATA STUDIO (SINGLE-ACCOUNT TABLET) -->
+        <div id="wsPanelStudio" class="hidden">
+          <div class="studio-shell">
+            <div class="studio-topbar card">
+              <div id="studioBreadcrumb" class="studio-breadcrumb"></div>
+              <div class="panel-actions">
+                <span id="studioContextBadge" class="mode-badge custom">USA • TOP3000 • d1</span>
+                <button type="button" id="btnStudioResetScope" class="btn btn-secondary btn-sm">Reset All</button>
+              </div>
+            </div>
+
+            <!-- Level 1: Categories -->
+            <div id="studioViewCategories">
+              <div class="panel-header" style="margin-bottom:12px;">
+                <div>
+                  <h2 style="margin:0;">Select Data Category</h2>
+                  <p class="muted">Tap any category (like Analyst or Fundamental) to see all datasets &amp; Brain alpha counts inside it.</p>
+                </div>
+                <button type="button" id="btnStudioSyncCategories" class="btn btn-secondary btn-sm">🔄 Sync Live Categories</button>
+              </div>
+              <div id="studioCategoriesGrid" class="studio-cat-grid"></div>
+            </div>
+
+            <!-- Level 2: Category -> Datasets -->
+            <div id="studioViewDatasets" class="hidden">
+              <div class="panel-header" style="margin-bottom:10px;">
+                <div class="panel-actions">
+                  <button type="button" id="btnStudioBackToCats" class="btn btn-secondary btn-sm">← Categories</button>
+                  <h2 id="studioDatasetsHeading" style="margin:0;">Datasets</h2>
+                </div>
+                <button type="button" id="btnStudioUseWholeCategory" class="btn btn-secondary btn-sm">✓ Run Whole Category</button>
+              </div>
+              <div class="filter-bar" style="margin-bottom:12px;">
+                <input type="text" id="studioDatasetSearch" placeholder="Search dataset ID or name..." style="flex:1; min-width:180px;" />
+                <select id="studioDatasetSort">
+                  <option value="-alphaCount">Sort: Most Alphas</option>
+                  <option value="-fieldCount">Sort: Most Fields</option>
+                  <option value="-userCount">Sort: Most Users</option>
+                  <option value="-coverage">Sort: Top Coverage</option>
+                </select>
+              </div>
+              <div id="studioDatasetsGrid" class="studio-ds-grid"></div>
+            </div>
+
+            <!-- Level 3: Dataset -> Fields -->
+            <div id="studioViewFields" class="hidden">
+              <div class="panel-header" style="margin-bottom:10px;">
+                <div class="panel-actions">
+                  <button type="button" id="btnStudioBackToDatasets" class="btn btn-secondary btn-sm">← Datasets</button>
+                  <div>
+                    <h2 id="studioFieldsHeading" style="margin:0;">Fields</h2>
+                    <div id="studioFieldsSub" class="muted">Loading Brain stats...</div>
+                  </div>
+                </div>
+                <button type="button" id="btnStudioLoadMoreFields" class="btn btn-secondary btn-sm hidden">+ Load More Fields</button>
+              </div>
+
+              <div class="card studio-toolbar-card">
+                <div class="studio-preset-row">
+                  <span class="muted" style="font-weight:600;">Quick Choose:</span>
+                  <div class="panel-actions">
+                    <button type="button" class="btn btn-secondary btn-sm studio-topn-btn" data-topn="50">Top 50</button>
+                    <button type="button" class="btn btn-secondary btn-sm studio-topn-btn" data-topn="100">Top 100</button>
+                    <button type="button" class="btn btn-secondary btn-sm studio-topn-btn" data-topn="200">Top 200</button>
+                    <button type="button" class="btn btn-secondary btn-sm studio-topn-btn" data-topn="500">Top 500</button>
+                    <button type="button" class="btn btn-secondary btn-sm studio-topn-btn" data-topn="1000">Top 1000</button>
+                    <button type="button" id="btnStudioSelectAllLoaded" class="btn btn-secondary btn-sm">All Loaded</button>
+                    <button type="button" id="btnStudioClearFields" class="btn btn-secondary btn-sm">Clear</button>
+                  </div>
+                </div>
+                <div class="filter-bar" style="margin-top:10px;">
+                  <select id="studioFieldSort">
+                    <option value="-alphaCount">Sort: Most Alphas</option>
+                    <option value="-coverage">Sort: Highest Coverage</option>
+                    <option value="-userCount">Sort: Most Users</option>
+                    <option value="alphaCount">Sort: Least Alphas</option>
+                  </select>
+                  <input type="text" id="studioFieldSearch" placeholder="Search field ID or description..." style="flex:1; min-width:160px;" />
+                  <label class="inline-check" style="margin:0; font-size:12px;">
+                    <input type="checkbox" id="studioHideSimulated" /> Hide Simulated
+                  </label>
+                </div>
+                <div id="studioFetchProgress" class="muted hidden" style="margin-top:8px; color:var(--primary);"></div>
+              </div>
+
+              <div id="studioFieldActionBar" class="studio-action-bar">
+                <div>
+                  <strong id="studioSelectedCountLabel">0 fields selected</strong>
+                  <div id="studioSelectedHint" class="muted">Select Top N or check individual fields below</div>
+                </div>
+                <div class="panel-actions">
+                  <button type="button" id="btnStudioSaveFields" class="btn btn-secondary">💾 Save Selection</button>
+                  <button type="button" id="btnStudioSaveAndRun" class="btn btn-primary">▶ Save &amp; Run Now</button>
+                </div>
+              </div>
+
+              <div id="studioFieldsList" class="studio-fields-list"></div>
+            </div>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Status</th>
-                <th>Sharpe</th>
-                <th>Fitness</th>
-                <th>Turnover</th>
-                <th>Formula</th>
-                <th>Dataset / Field</th>
-                <th>Time</th>
-              </tr>
-            </thead>
-            <tbody id="wsHistoryBody"></tbody>
-          </table>
+
+        <!-- LIVE LOGS & MAINTENANCE PANEL (SINGLE-ACCOUNT TABLET) -->
+        <div id="wsPanelLogs" class="hidden">
+          <div id="wsLogsMount"></div>
+          <div id="wsAccountMaintCard" class="card hidden" style="margin-top:16px;">
+            <h2 style="margin-bottom:8px;">Account Controls &amp; Maintenance</h2>
+            <p class="muted" style="margin-bottom:12px;">Manage credentials, memory, or reset account configuration.</p>
+            <div id="wsMaintActions" class="panel-actions"></div>
+          </div>
         </div>
 
         <div id="wsExplorerMount"></div>
-        <div id="wsLogsMount"></div>
       </div>
     </section>
 

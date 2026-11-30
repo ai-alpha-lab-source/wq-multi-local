@@ -87,6 +87,9 @@ let currentState = null;
 let allLogs = [];
 let selectedAccountId = null;
 let wsSettingsDirtyAccountId = null;
+let activeWsTab = 'settings'; // 'settings' | 'studio' | 'queue' | 'logs'
+let draftSelectedFieldsByDataset = {};
+let draftSelectedFieldTypes = {};
 
 async function api(url, method = 'GET', body = null) {
   if (window.__WQ_BRIDGE__) {
@@ -161,7 +164,8 @@ function applySingleAccountModeLayout(state) {
   setHidden('btnStopAll', isSingle);
   setHidden('btnSyncAll', isSingle);
 
-  // Top KPI cards: hide Accounts Active, Live Sim Slots, Total Queued in 1-account mode
+  // Top KPI cards: hide global grid completely in single-account tablet mode (Hero Card & Workspace show clean KPIs)
+  setHidden('mainKpiGrid', isSingle);
   setHidden('kpiCardAccounts', isSingle);
   setHidden('kpiCardSlots', isSingle);
   setHidden('kpiCardQueue', isSingle);
@@ -178,14 +182,18 @@ function applySingleAccountModeLayout(state) {
   const headingEl = document.getElementById('accountsHeading');
   if (headingEl) {
     headingEl.innerHTML = isSingle
-      ? 'Account'
+      ? 'My Brain Account'
       : `Configured Accounts (<span id="accountCountLabel">${state.totalAccounts}</span>/<span id="maxAccountsLabel">${state.maxAccounts}</span>)`;
   }
   const subTxt = document.getElementById('accountsSubtext');
   if (subTxt) {
-    subTxt.innerHTML = isSingle
-      ? 'Connect your WorldQuant Brain account below. Settings, Data Explorer, and Live Logs are all inside your Account dashboard.'
-      : 'Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.';
+    if (isSingle) {
+      subTxt.classList.toggle('hidden', state.totalAccounts >= 1);
+      subTxt.innerHTML = 'Connect your WorldQuant Brain account below to start simulating.';
+    } else {
+      subTxt.classList.remove('hidden');
+      subTxt.innerHTML = 'Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.';
+    }
   }
   setHidden('btnClearQueues', isSingle);
   const addBtn = document.getElementById('btnOpenAddAccount');
@@ -197,14 +205,22 @@ function applySingleAccountModeLayout(state) {
   setHidden('accountsSlotsHeader', isSingle);
   setHidden('liveSlotsContainer', isSingle);
 
-  // Inside Account Workspace: single-account controls + mount Explorer & Live Logs inside account
-  setHidden('btnBackToAccounts', isSingle);
+  // Inside Account Workspace: single-account sub-tabs vs multi-account classic layout
+  const backBtn = document.getElementById('btnBackToAccounts');
+  if (backBtn) {
+    backBtn.classList.remove('hidden');
+    backBtn.textContent = isSingle ? '← Account Home' : '← All Accounts';
+  }
   setHidden('wsAccountSwitcher', isSingle);
   setHidden('wsAccountTitle', !isSingle);
   setHidden('wsModeBadge', isSingle);
   setHidden('wsUseCustomWrap', isSingle);
   setHidden('btnWsCopyGlobal', isSingle);
   setHidden('btnWsResetGlobal', isSingle);
+  setHidden('wsSubTabs', !isSingle);
+  setHidden('wsScopeSummaryCard', !isSingle);
+  setHidden('wsManualDataPickerWrap', isSingle);
+  setHidden('wsAccountMaintCard', !isSingle);
   setHidden('explorerAccountSelect', isSingle);
   setHidden('manualTargetAccount', isSingle);
   setHidden('logAccountFilter', isSingle);
@@ -217,17 +233,11 @@ function applySingleAccountModeLayout(state) {
   if (logsHeading) logsHeading.textContent = isSingle ? 'Account Live Logs' : 'Live Multi-Account Logs';
 
   const explorerInner = document.getElementById('explorerPanelInner');
-  const explorerTarget = document.getElementById(isSingle ? 'wsExplorerMount' : 'tab-explorer');
+  const explorerTarget = document.getElementById('tab-explorer');
   if (explorerInner && explorerTarget && explorerInner.parentElement !== explorerTarget) {
-    if (isSingle && !explorerInner.dataset.wsStyled) {
-      explorerInner.classList.add('card');
-      explorerInner.style.marginTop = '20px';
-      explorerInner.dataset.wsStyled = '1';
-    } else if (!isSingle && explorerInner.dataset.wsStyled) {
-      explorerInner.classList.remove('card');
-      explorerInner.style.marginTop = '';
-      delete explorerInner.dataset.wsStyled;
-    }
+    explorerInner.classList.remove('card');
+    explorerInner.style.marginTop = '';
+    delete explorerInner.dataset.wsStyled;
     explorerTarget.appendChild(explorerInner);
   }
 
@@ -236,7 +246,7 @@ function applySingleAccountModeLayout(state) {
   if (logsInner && logsTarget && logsInner.parentElement !== logsTarget) {
     if (isSingle && !logsInner.dataset.wsStyled) {
       logsInner.classList.add('card');
-      logsInner.style.marginTop = '20px';
+      logsInner.style.marginTop = '0';
       logsInner.dataset.wsStyled = '1';
     } else if (!isSingle && logsInner.dataset.wsStyled) {
       logsInner.classList.remove('card');
@@ -245,6 +255,37 @@ function applySingleAccountModeLayout(state) {
     }
     logsTarget.appendChild(logsInner);
   }
+
+  applyWsSubTabLayout(isSingle);
+}
+
+function applyWsSubTabLayout(isSingle) {
+  const gridWrap = document.getElementById('wsGridWrap');
+  const settingsForm = document.getElementById('wsSettingsForm');
+  const queuePanel = document.getElementById('wsPanelQueue');
+  const studioPanel = document.getElementById('wsPanelStudio');
+  const logsPanel = document.getElementById('wsPanelLogs');
+
+  if (!isSingle) {
+    gridWrap?.classList.remove('ws-single-stack', 'hidden');
+    settingsForm?.classList.remove('hidden');
+    queuePanel?.classList.remove('hidden');
+    studioPanel?.classList.add('hidden');
+    logsPanel?.classList.add('hidden');
+    return;
+  }
+
+  gridWrap?.classList.add('ws-single-stack');
+  const showGrid = activeWsTab === 'settings' || activeWsTab === 'queue';
+  gridWrap?.classList.toggle('hidden', !showGrid);
+  settingsForm?.classList.toggle('hidden', activeWsTab !== 'settings');
+  queuePanel?.classList.toggle('hidden', activeWsTab !== 'queue');
+  studioPanel?.classList.toggle('hidden', activeWsTab !== 'studio');
+  logsPanel?.classList.toggle('hidden', activeWsTab !== 'logs');
+
+  document.querySelectorAll('#wsSubTabs .ws-subtab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.wsTab === activeWsTab);
+  });
 }
 
 function renderState(state) {
@@ -297,13 +338,9 @@ function renderState(state) {
   syncAccountDropdowns(state.accounts);
   renderScheduleBanner(state.schedule);
 
-  if (isSingle && state.accounts?.length === 1 && !selectedAccountId) {
-    selectedAccountId = state.accounts[0].id;
-    wsSettingsDirtyAccountId = null;
-    loadWsHistory(selectedAccountId);
-  }
-  if (selectedAccountId) {
-    const selAcc = state.accounts?.find(a => a.id === selectedAccountId);
+  const targetForSync = selectedAccountId || (isSingle ? state.accounts?.[0]?.id : null);
+  if (targetForSync) {
+    const selAcc = state.accounts?.find(a => a.id === targetForSync);
     if (selAcc?.authenticated) syncLiveSimulationOptions(selAcc.id);
   }
   renderAccountWorkspaceLive(state);
@@ -322,11 +359,68 @@ function formatAccountModeBadge(acc) {
 
 function renderAccounts(accounts) {
   const grid = document.getElementById('accountsGrid');
+  const isSingle = currentState?.maxAccounts === 1;
   if (!accounts || accounts.length === 0) {
-    const emptyMsg = currentState?.maxAccounts === 1
-      ? 'No account connected yet. Click <strong>+ Connect Account</strong> to log in with your WorldQuant Brain account.'
+    const emptyMsg = isSingle
+      ? 'No account connected yet. Tap <strong>+ Connect Account</strong> to log in with your WorldQuant Brain account.'
       : 'No accounts added yet. Click <strong>+ Add Account</strong> to add up to 10 WorldQuant Brain accounts.';
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">${emptyMsg}</div>`;
+    return;
+  }
+
+  if (isSingle && accounts.length === 1) {
+    const acc = accounts[0];
+    const isRunning = acc.status === 'RUNNING';
+    const isPaused = acc.status === 'PAUSED';
+    grid.innerHTML = `
+      <div class="hero-acc-card" style="grid-column: 1/-1;">
+        <div class="hero-acc-head">
+          <div class="acc-clickable" onclick="openAccountWorkspace('${acc.id}')" title="Open Account Dashboard">
+            <div class="hero-acc-title">${escapeHtml(acc.label)}</div>
+            <div class="hero-acc-email">${escapeHtml(acc.email)}</div>
+          </div>
+          <span class="status-pill ${acc.status.toLowerCase()}">${acc.status}</span>
+        </div>
+
+        <div class="hero-kpi-row">
+          <div class="hero-kpi-box">
+            <span class="hero-kpi-val">${acc.todaySimulated ?? 0}</span>
+            <span class="hero-kpi-lbl">Today Sims</span>
+          </div>
+          <div class="hero-kpi-box">
+            <span class="hero-kpi-val" style="color:var(--green);">${acc.todayPassed ?? 0}</span>
+            <span class="hero-kpi-lbl">Today Passed</span>
+          </div>
+          <div class="hero-kpi-box">
+            <span class="hero-kpi-val" style="color:#93c5fd;">${(acc.dedupCount || 0).toLocaleString()}</span>
+            <span class="hero-kpi-lbl">Account Memory</span>
+          </div>
+        </div>
+
+        ${(isRunning || isPaused || acc.queueLength > 0) ? `
+          <div class="hero-live-line">
+            <span>⚡ Active Slots: <strong>${acc.activeSlotsCount}/${acc.maxConcurrent}</strong></span>
+            <span>Queue: <strong>${acc.queueLength}</strong></span>
+            <span>All-Time Passed: <strong>${acc.totalPassed}</strong></span>
+          </div>
+        ` : ''}
+
+        ${acc.lastError ? `<div class="acc-err">${escapeHtml(acc.lastError)}</div>` : ''}
+
+        <div class="hero-cta-row">
+          <button type="button" class="btn btn-primary hero-cta-main" onclick="openAccountWorkspace('${acc.id}')">🚀 Open Dashboard →</button>
+          ${isRunning
+            ? `<button type="button" class="btn btn-warn" onclick="accAction('${acc.id}','pause')">⏸ Pause</button>
+               <button type="button" class="btn btn-danger" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
+            : isPaused
+              ? `<button type="button" class="btn btn-primary" onclick="accAction('${acc.id}','resume')">▶ Resume</button>
+                 <button type="button" class="btn btn-danger" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
+              : `<button type="button" class="btn btn-secondary" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
+          }
+          <button type="button" class="btn btn-secondary" onclick="accAction('${acc.id}','sync')">🔄 Sync</button>
+        </div>
+      </div>
+    `;
     return;
   }
 
@@ -720,7 +814,14 @@ function populateWsSettingsForm(acc, forceSettings = null, forceUseCustom = null
 
   renderCheckboxList('wsOperatorsCheckboxes', MATRIX_OPS, s.operators || []);
   renderCategoryCheckboxes(s.categories || [], 'wsCategoriesCheckboxes');
+  draftSelectedFieldsByDataset = s.selectedFieldsByDataset && typeof s.selectedFieldsByDataset === 'object'
+    ? JSON.parse(JSON.stringify(s.selectedFieldsByDataset))
+    : {};
+  draftSelectedFieldTypes = s.selectedFieldTypes && typeof s.selectedFieldTypes === 'object'
+    ? { ...s.selectedFieldTypes }
+    : {};
   if (typeof renderWsDatasetsList === 'function') renderWsDatasetsList();
+  if (typeof updateWsScopeSummary === 'function') updateWsScopeSummary();
   syncWsFieldsDisabledState();
 }
 
@@ -799,10 +900,17 @@ function renderAccountWorkspaceLive(state) {
     }
     <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','test')">Test Login</button>
     <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','sync')">🔄 Sync</button>
-    ${isSingle ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openEditAccount('${acc.id}')">✏ Edit</button>
-    <button type="button" class="btn btn-danger btn-sm" onclick="deleteAccount('${acc.id}')">✕ Remove</button>` : ''}
-    <button type="button" class="btn btn-danger btn-sm" onclick="clearSingleAccountMemory('${acc.id}')">🗑 Clear Memory</button>
+    ${!isSingle ? `<button type="button" class="btn btn-danger btn-sm" onclick="clearSingleAccountMemory('${acc.id}')">🗑 Clear Memory</button>` : ''}
   `;
+
+  const maintEl = document.getElementById('wsMaintActions');
+  if (maintEl && isSingle) {
+    maintEl.innerHTML = `
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openEditAccount('${acc.id}')">✏ Edit Account / Password</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="clearSingleAccountMemory('${acc.id}')">🗑 Clear Account Memory</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="deleteAccount('${acc.id}')">✕ Remove Account</button>
+    `;
+  }
 
   document.getElementById('wsKpiSlots').textContent = `${acc.activeSlotsCount}/${acc.maxConcurrent}`;
   document.getElementById('wsKpiQueue').textContent = acc.queueLength;
@@ -844,12 +952,14 @@ window.clearSingleAccountMemory = async (id) => {
   }
 };
 
-window.openAccountWorkspace = (id) => {
+window.openAccountWorkspace = (id, initialTab = 'settings') => {
   selectedAccountId = id;
   wsSettingsDirtyAccountId = null;
+  activeWsTab = initialTab || 'settings';
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'accounts'));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-accounts'));
   if (currentState) {
+    applySingleAccountModeLayout(currentState);
     syncAccountDropdowns(currentState.accounts || []);
     renderAccountWorkspaceLive(currentState);
   }
@@ -859,6 +969,7 @@ window.openAccountWorkspace = (id) => {
 window.closeAccountWorkspace = () => {
   selectedAccountId = null;
   wsSettingsDirtyAccountId = null;
+  studioState.fetchAbortToken++;
   document.getElementById('accountWorkspace').classList.add('hidden');
   document.getElementById('accountsOverview').classList.remove('hidden');
 };
@@ -1062,21 +1173,29 @@ document.getElementById('btnWsClearDatasets')?.addEventListener('click', () => {
 
 document.getElementById('wsCustomDatasets')?.addEventListener('input', renderWsDatasetsList);
 
-document.getElementById('wsSettingsForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!selectedAccountId) return;
+function buildWsSettingsPayload(overrides = {}) {
   const days = document.getElementById('wsDays').value.split(',').map(s => Number(s.trim())).filter(n => n > 0 && n < 500);
   const operators = Array.from(document.querySelectorAll('#wsOperatorsCheckboxes input:checked')).map(i => i.value);
   const checkedCategories = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
   const customCategories = document.getElementById('wsCustomCategories').value.split(',').map(s => s.trim()).filter(Boolean);
-  const categories = Array.from(new Set([...checkedCategories, ...customCategories]));
-  const datasets = getWsOrderedDatasets();
-  const fieldOrder = document.getElementById('wsFieldOrder')?.value || '-alphaCount';
-  const maxFieldsPerDataset = Math.max(Math.floor(Number(document.getElementById('wsMaxFieldsPerDataset')?.value || 0) || 0), 0);
+  const categories = overrides.categories !== undefined
+    ? overrides.categories
+    : Array.from(new Set([...checkedCategories, ...customCategories]));
+  const datasets = overrides.datasets !== undefined ? overrides.datasets : getWsOrderedDatasets();
+  const fieldOrder = overrides.fieldOrder || document.getElementById('wsFieldOrder')?.value || '-alphaCount';
+  const maxFieldsPerDataset = overrides.maxFieldsPerDataset !== undefined
+    ? Math.max(Math.floor(Number(overrides.maxFieldsPerDataset) || 0), 0)
+    : Math.max(Math.floor(Number(document.getElementById('wsMaxFieldsPerDataset')?.value || 0) || 0), 0);
+  const selectedFieldsByDataset = overrides.selectedFieldsByDataset !== undefined
+    ? overrides.selectedFieldsByDataset
+    : draftSelectedFieldsByDataset;
+  const selectedFieldTypes = overrides.selectedFieldTypes !== undefined
+    ? overrides.selectedFieldTypes
+    : draftSelectedFieldTypes;
 
-  const payload = {
+  return {
     useCustomSettings: currentState?.maxAccounts === 1 ? true : document.getElementById('wsUseCustomSettings').checked,
-    autoPilot: document.getElementById('wsAutoPilot').checked,
+    autoPilot: overrides.autoPilot !== undefined ? overrides.autoPilot : document.getElementById('wsAutoPilot').checked,
     settings: {
       region: document.getElementById('wsRegion').value,
       universe: document.getElementById('wsUniverse').value,
@@ -1089,20 +1208,695 @@ document.getElementById('wsSettingsForm').addEventListener('submit', async (e) =
       operators,
       categories,
       datasets,
+      selectedFieldsByDataset,
+      selectedFieldTypes,
       fieldOrder,
       maxFieldsPerDataset
     }
   };
+}
 
+document.getElementById('wsSettingsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!selectedAccountId) return;
+  const payload = buildWsSettingsPayload();
   try {
     const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', payload);
     wsSettingsDirtyAccountId = null;
     if (res.account) populateWsSettingsForm(res.account);
-    alert('Account-specific settings saved and applied!');
+    alert('Account settings saved and applied!');
   } catch (err) {
     alert(`Failed to save account settings: ${err.message}`);
   }
 });
+
+// ── Dashboard Sub-Tabs & 3-Level Brain Data Studio ───────────────────────────
+const studioState = {
+  accountId: null,
+  level: 'categories', // 'categories' | 'datasets' | 'fields'
+  category: null,
+  dataset: null,
+  datasets: [],
+  fields: [],
+  totalFieldsInBrain: 0,
+  selectedFieldIds: new Set(),
+  selectedTopPreset: null,
+  simulatedFieldsMap: {},
+  fetchAbortToken: 0,
+  datasetsCache: new Map(),
+  fieldsCache: new Map()
+};
+
+function getWsFormContext() {
+  return {
+    region: document.getElementById('wsRegion')?.value || 'USA',
+    universe: document.getElementById('wsUniverse')?.value || 'TOP3000',
+    delay: Number(document.getElementById('wsDelay')?.value ?? 1)
+  };
+}
+
+function getCheckedWsCategories() {
+  const checked = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
+  const extra = (document.getElementById('wsCustomCategories')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+  return Array.from(new Set([...checked, ...extra]));
+}
+
+function updateWsScopeSummary() {
+  const el = document.getElementById('wsScopeSummaryText');
+  if (!el) return;
+  const cats = getCheckedWsCategories();
+  const dss = getWsOrderedDatasets();
+  const parts = [];
+  parts.push(cats.length > 0 ? `Categories: ${cats.join(', ')}` : 'All Brain Categories');
+  if (dss.length > 0) {
+    const dsLabels = dss.map(id => {
+      const cnt = Array.isArray(draftSelectedFieldsByDataset?.[id]) ? draftSelectedFieldsByDataset[id].length : 0;
+      return cnt > 0 ? `${id} (${cnt} fields)` : id;
+    });
+    parts.push(`Datasets: ${dsLabels.join(', ')}`);
+  } else {
+    parts.push('All Datasets');
+  }
+  el.textContent = parts.join(' • ');
+}
+
+function switchWsTab(tabName) {
+  activeWsTab = tabName || 'settings';
+  applyWsSubTabLayout(currentState?.maxAccounts === 1);
+  if (activeWsTab === 'studio') {
+    openStudioAtCurrentLevel();
+  } else if (activeWsTab === 'queue' && selectedAccountId) {
+    loadWsHistory(selectedAccountId);
+  }
+}
+
+document.querySelectorAll('#wsSubTabs .ws-subtab').forEach(btn => {
+  btn.addEventListener('click', () => switchWsTab(btn.dataset.wsTab));
+});
+
+document.getElementById('btnOpenDataStudioFromSettings')?.addEventListener('click', () => {
+  switchWsTab('studio');
+});
+
+function renderStudioBreadcrumb() {
+  const el = document.getElementById('studioBreadcrumb');
+  const ctxEl = document.getElementById('studioContextBadge');
+  const ctx = getWsFormContext();
+  if (ctxEl) ctxEl.textContent = `${ctx.region} • ${ctx.universe} • d${ctx.delay}`;
+  if (!el) return;
+
+  const crumbs = [];
+  const isCats = studioState.level === 'categories';
+  crumbs.push(`<button type="button" class="studio-crumb-btn ${isCats ? 'current' : ''}" onclick="openStudioCategories()">🌐 Categories</button>`);
+  if (studioState.category && (studioState.level === 'datasets' || studioState.level === 'fields')) {
+    const isDs = studioState.level === 'datasets';
+    crumbs.push(`<span class="studio-crumb-sep">›</span>`);
+    crumbs.push(`<button type="button" class="studio-crumb-btn ${isDs ? 'current' : ''}" onclick="openStudioDatasets('${escapeHtml(studioState.category.id)}','${escapeHtml(studioState.category.name)}')">📁 ${escapeHtml(studioState.category.name)}</button>`);
+  }
+  if (studioState.dataset && studioState.level === 'fields') {
+    crumbs.push(`<span class="studio-crumb-sep">›</span>`);
+    crumbs.push(`<span class="studio-crumb-btn current">📊 ${escapeHtml(studioState.dataset.id)}</span>`);
+  }
+  el.innerHTML = crumbs.join('');
+}
+
+function setStudioView(level) {
+  studioState.level = level;
+  document.getElementById('studioViewCategories')?.classList.toggle('hidden', level !== 'categories');
+  document.getElementById('studioViewDatasets')?.classList.toggle('hidden', level !== 'datasets');
+  document.getElementById('studioViewFields')?.classList.toggle('hidden', level !== 'fields');
+  renderStudioBreadcrumb();
+}
+
+function openStudioAtCurrentLevel() {
+  if (studioState.accountId !== selectedAccountId) {
+    studioState.accountId = selectedAccountId;
+    studioState.category = null;
+    studioState.dataset = null;
+    studioState.level = 'categories';
+  }
+  if (studioState.level === 'fields' && studioState.dataset) {
+    setStudioView('fields');
+    renderStudioFieldsList();
+  } else if (studioState.level === 'datasets' && studioState.category) {
+    setStudioView('datasets');
+    renderStudioDatasetsGrid();
+  } else {
+    openStudioCategories();
+  }
+}
+
+window.openStudioCategories = () => {
+  studioState.fetchAbortToken++;
+  setStudioView('categories');
+  renderStudioCategoriesGrid();
+};
+
+function renderStudioCategoriesGrid() {
+  const grid = document.getElementById('studioCategoriesGrid');
+  if (!grid) return;
+  const activeCats = new Set(getCheckedWsCategories().map(c => c.toLowerCase()));
+  grid.innerHTML = knownCategories.map(cat => {
+    const isActive = activeCats.has(String(cat.id).toLowerCase());
+    return `
+      <div class="studio-cat-card ${isActive ? 'is-active' : ''}" onclick="openStudioDatasets('${escapeHtml(cat.id)}','${escapeHtml(cat.name || cat.id)}')">
+        <div>
+          <div class="studio-cat-name">${escapeHtml(cat.name || cat.id)}</div>
+          <div class="muted" style="font-family:var(--mono); font-size:11px;">${escapeHtml(cat.id)}</div>
+        </div>
+        <div class="studio-cat-foot">
+          <span>${isActive ? '<strong style="color:var(--green);">✓ Active</strong>' : 'Tap to browse'}</span>
+          <span>Datasets →</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('btnStudioSyncCategories')?.addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  const btn = document.getElementById('btnStudioSyncCategories');
+  btn.disabled = true;
+  btn.textContent = '⏳ Syncing...';
+  try {
+    const cats = await api(`/api/categories?accountId=${encodeURIComponent(selectedAccountId)}`);
+    if (Array.isArray(cats) && cats.length > 0) {
+      knownCategories = cats.map(c => ({ id: c.id, name: c.name || c.id }));
+      renderCategoryCheckboxes(getCheckedWsCategories(), 'wsCategoriesCheckboxes');
+      renderStudioCategoriesGrid();
+    } else {
+      alert('No categories returned by Brain.');
+    }
+  } catch (e) {
+    alert(`Could not sync categories: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Sync Live Categories';
+  }
+});
+
+document.getElementById('btnStudioResetScope')?.addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  if (!confirm('Reset Categories, Datasets & Chosen Fields back to Scan All Categories?')) return;
+  draftSelectedFieldsByDataset = {};
+  draftSelectedFieldTypes = {};
+  document.querySelectorAll('#wsCategoriesCheckboxes input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+  const ccEl = document.getElementById('wsCustomCategories');
+  if (ccEl) ccEl.value = '';
+  setWsOrderedDatasets([]);
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', buildWsSettingsPayload({
+      categories: [],
+      datasets: [],
+      selectedFieldsByDataset: {},
+      selectedFieldTypes: {}
+    }));
+    wsSettingsDirtyAccountId = null;
+    if (res.account) populateWsSettingsForm(res.account);
+    openStudioCategories();
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+window.openStudioDatasets = async (catId, catName = catId) => {
+  if (!selectedAccountId) return;
+  studioState.fetchAbortToken++;
+  studioState.category = { id: catId, name: catName || catId };
+  studioState.dataset = null;
+  setStudioView('datasets');
+  document.getElementById('studioDatasetsHeading').textContent = `${catName || catId} Datasets`;
+
+  const searchEl = document.getElementById('studioDatasetSearch');
+  if (searchEl) searchEl.value = '';
+
+  const ctx = getWsFormContext();
+  const cacheKey = `${selectedAccountId}|${ctx.region}|${ctx.universe}|${ctx.delay}|${catId}`;
+  const grid = document.getElementById('studioDatasetsGrid');
+
+  if (studioState.datasetsCache.has(cacheKey)) {
+    studioState.datasets = studioState.datasetsCache.get(cacheKey);
+    renderStudioDatasetsGrid();
+    return;
+  }
+
+  grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">⏳ Syncing datasets &amp; alpha counts from Brain for ${escapeHtml(catName || catId)}...</div>`;
+  try {
+    const list = await api(`/api/datasets?accountId=${encodeURIComponent(selectedAccountId)}&category=${encodeURIComponent(catId)}&region=${encodeURIComponent(ctx.region)}&universe=${encodeURIComponent(ctx.universe)}&delay=${encodeURIComponent(ctx.delay)}`);
+    studioState.datasets = Array.isArray(list) ? list : [];
+    studioState.datasetsCache.set(cacheKey, studioState.datasets);
+    renderStudioDatasetsGrid();
+  } catch (e) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1; color:var(--red);">Failed to load datasets: ${escapeHtml(e.message)}</div>`;
+  }
+};
+
+function renderStudioDatasetsGrid() {
+  const grid = document.getElementById('studioDatasetsGrid');
+  if (!grid) return;
+  const search = (document.getElementById('studioDatasetSearch')?.value || '').trim().toLowerCase();
+  const sortBy = document.getElementById('studioDatasetSort')?.value || '-alphaCount';
+  const pinnedList = getWsOrderedDatasets();
+
+  let list = [...(studioState.datasets || [])];
+  if (search) {
+    list = list.filter(d =>
+      String(d.id || '').toLowerCase().includes(search) ||
+      String(d.name || '').toLowerCase().includes(search) ||
+      String(d.description || '').toLowerCase().includes(search)
+    );
+  }
+  list.sort((a, b) => {
+    if (sortBy === '-fieldCount') return Number(b.fieldCount || 0) - Number(a.fieldCount || 0);
+    if (sortBy === '-userCount') return Number(b.userCount || 0) - Number(a.userCount || 0);
+    if (sortBy === '-coverage') return Number(b.coverage || 0) - Number(a.coverage || 0);
+    return Number(b.alphaCount || 0) - Number(a.alphaCount || 0);
+  });
+
+  if (list.length === 0) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No datasets found for this category/filter (${escapeHtml(getWsFormContext().region)} / ${escapeHtml(getWsFormContext().universe)}).</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map(d => {
+    const pinIdx = pinnedList.indexOf(d.id);
+    const chosenCount = Array.isArray(draftSelectedFieldsByDataset?.[d.id]) ? draftSelectedFieldsByDataset[d.id].length : 0;
+    const covPct = d.coverage != null ? `${Math.round(Number(d.coverage) * 100)}%` : null;
+    const subcatName = typeof d.subcategory === 'object' ? (d.subcategory?.name || d.subcategory?.id) : d.subcategory;
+    return `
+      <div class="studio-ds-card ${pinIdx !== -1 ? 'is-pinned' : ''}">
+        <div class="studio-ds-head">
+          <div style="cursor:pointer; flex:1;" onclick="openStudioFieldsById('${escapeHtml(d.id)}')">
+            <div class="studio-ds-name">${escapeHtml(d.name || d.id)}</div>
+            <div class="studio-ds-id">${escapeHtml(d.id)}${subcatName ? ` • ${escapeHtml(subcatName)}` : ''}</div>
+          </div>
+          ${pinIdx !== -1 ? `<span class="mode-badge custom">Pinned #${pinIdx + 1}</span>` : ''}
+        </div>
+        <div class="studio-ds-stats">
+          <span class="studio-stat-pill alphas">🏆 ${Number(d.alphaCount || 0).toLocaleString()} alphas</span>
+          <span class="studio-stat-pill">🧬 ${Number(d.fieldCount || 0).toLocaleString()} fields</span>
+          ${d.userCount != null ? `<span class="studio-stat-pill">👥 ${Number(d.userCount).toLocaleString()} users</span>` : ''}
+          ${covPct ? `<span class="studio-stat-pill cov">📈 ${covPct} cov</span>` : ''}
+          ${chosenCount > 0 ? `<span class="studio-stat-pill sim">✓ ${chosenCount} chosen</span>` : ''}
+        </div>
+        ${d.description ? `<div class="muted" style="font-size:12px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${escapeHtml(d.description)}</div>` : ''}
+        <div class="panel-actions" style="justify-content:space-between; margin-top:auto;">
+          <button type="button" class="btn btn-primary btn-sm" style="flex:1; justify-content:center;" onclick="openStudioFieldsById('${escapeHtml(d.id)}')">Explore Fields →</button>
+          <button type="button" class="btn ${pinIdx !== -1 ? 'btn-secondary' : 'btn-secondary'} btn-sm" onclick="toggleStudioDatasetPin('${escapeHtml(d.id)}')">${pinIdx !== -1 ? '✓ Pinned' : '+ Pin'}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('btnStudioBackToCats')?.addEventListener('click', openStudioCategories);
+document.getElementById('studioDatasetSearch')?.addEventListener('input', renderStudioDatasetsGrid);
+document.getElementById('studioDatasetSort')?.addEventListener('change', renderStudioDatasetsGrid);
+
+window.toggleStudioDatasetPin = async (dsId) => {
+  if (!selectedAccountId || !studioState.category) return;
+  const cats = Array.from(new Set([...getCheckedWsCategories(), studioState.category.id]));
+  const dss = getWsOrderedDatasets();
+  const idx = dss.indexOf(dsId);
+  if (idx === -1) dss.unshift(dsId);
+  else dss.splice(idx, 1);
+
+  renderCategoryCheckboxes(cats, 'wsCategoriesCheckboxes');
+  setWsOrderedDatasets(dss);
+  updateWsScopeSummary();
+  renderStudioDatasetsGrid();
+  try {
+    await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', buildWsSettingsPayload({ categories: cats, datasets: dss }));
+  } catch (e) {
+    alert(`Failed to update pinned datasets: ${e.message}`);
+  }
+};
+
+document.getElementById('btnStudioUseWholeCategory')?.addEventListener('click', async () => {
+  if (!selectedAccountId || !studioState.category) return;
+  const catId = studioState.category.id;
+  renderCategoryCheckboxes([catId], 'wsCategoriesCheckboxes');
+  setWsOrderedDatasets([]);
+  draftSelectedFieldsByDataset = {};
+  updateWsScopeSummary();
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', buildWsSettingsPayload({
+      categories: [catId],
+      datasets: [],
+      selectedFieldsByDataset: {}
+    }));
+    wsSettingsDirtyAccountId = null;
+    if (res.account) populateWsSettingsForm(res.account);
+    alert(`Set account to scan ALL datasets in "${studioState.category.name}"!`);
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+window.openStudioFieldsById = (dsId) => {
+  const ds = (studioState.datasets || []).find(d => d.id === dsId) || { id: dsId, name: dsId };
+  openStudioFields(ds);
+};
+
+async function openStudioFields(ds) {
+  if (!selectedAccountId || !ds?.id) return;
+  studioState.dataset = ds;
+  studioState.selectedTopPreset = null;
+  const existingSelected = Array.isArray(draftSelectedFieldsByDataset?.[ds.id]) ? draftSelectedFieldsByDataset[ds.id] : [];
+  studioState.selectedFieldIds = new Set(existingSelected);
+  setStudioView('fields');
+
+  const searchEl = document.getElementById('studioFieldSearch');
+  if (searchEl) searchEl.value = '';
+  updateTopNPresetButtons();
+
+  document.getElementById('studioFieldsHeading').textContent = ds.name || ds.id;
+  document.getElementById('studioFieldsSub').textContent = `${ds.id} • ${Number(ds.alphaCount || 0).toLocaleString()} alphas in Brain`;
+
+  // Sync already-simulated field summary in background
+  api(`/api/accounts/${selectedAccountId}/simulated-fields`).then(res => {
+    if (res?.fields && studioState.dataset?.id === ds.id) {
+      studioState.simulatedFieldsMap = res.fields;
+      renderStudioFieldsList();
+    }
+  }).catch(() => {});
+
+  await loadStudioFieldsFresh(100);
+}
+
+async function loadStudioFieldsFresh(initialLimit = 100) {
+  if (!selectedAccountId || !studioState.dataset?.id) return;
+  const ds = studioState.dataset;
+  const ctx = getWsFormContext();
+  const order = document.getElementById('studioFieldSort')?.value || '-alphaCount';
+  const cacheKey = `${selectedAccountId}|${ctx.region}|${ctx.universe}|${ctx.delay}|${ds.id}|${order}`;
+
+  const token = ++studioState.fetchAbortToken;
+  const listEl = document.getElementById('studioFieldsList');
+
+  if (studioState.fieldsCache.has(cacheKey)) {
+    const cached = studioState.fieldsCache.get(cacheKey);
+    studioState.fields = [...cached.fields];
+    studioState.totalFieldsInBrain = cached.total;
+    if (studioState.fields.length >= initialLimit || (cached.total > 0 && studioState.fields.length >= cached.total)) {
+      renderStudioFieldsList();
+      return;
+    }
+  } else {
+    studioState.fields = [];
+    studioState.totalFieldsInBrain = Number(ds.fieldCount || 0);
+    listEl.innerHTML = `<div class="empty-state">⏳ Fetching fields from Brain for ${escapeHtml(ds.id)}...</div>`;
+  }
+
+  await ensureStudioFieldsLoaded(initialLimit, token, cacheKey);
+}
+
+async function ensureStudioFieldsLoaded(targetCount, token = studioState.fetchAbortToken, cacheKeyOverride = null) {
+  if (!selectedAccountId || !studioState.dataset?.id) return false;
+  const ds = studioState.dataset;
+  const ctx = getWsFormContext();
+  const order = document.getElementById('studioFieldSort')?.value || '-alphaCount';
+  const cacheKey = cacheKeyOverride || `${selectedAccountId}|${ctx.region}|${ctx.universe}|${ctx.delay}|${ds.id}|${order}`;
+  const progEl = document.getElementById('studioFetchProgress');
+
+  try {
+    while (studioState.fields.length < targetCount) {
+      if (token !== studioState.fetchAbortToken || studioState.level !== 'fields') return false;
+      if (studioState.totalFieldsInBrain > 0 && studioState.fields.length >= studioState.totalFieldsInBrain) break;
+
+      const offset = studioState.fields.length;
+      const batchSize = Math.min(50, targetCount - offset);
+      if (progEl) {
+        progEl.classList.remove('hidden');
+        const capLabel = studioState.totalFieldsInBrain > 0 ? Math.min(targetCount, studioState.totalFieldsInBrain) : targetCount;
+        progEl.textContent = `⏳ Syncing Brain fields: ${offset} / ${capLabel}...`;
+      }
+
+      const res = await api(`/api/fields?dataset=${encodeURIComponent(ds.id)}&accountId=${encodeURIComponent(selectedAccountId)}&region=${encodeURIComponent(ctx.region)}&universe=${encodeURIComponent(ctx.universe)}&delay=${encodeURIComponent(ctx.delay)}&order=${encodeURIComponent(order)}&limit=${batchSize}&offset=${offset}&withMeta=1`);
+      if (token !== studioState.fetchAbortToken || studioState.level !== 'fields') return false;
+
+      const batch = Array.isArray(res?.fields) ? res.fields : (Array.isArray(res) ? res : []);
+      if (res?.count != null && Number(res.count) > 0) {
+        studioState.totalFieldsInBrain = Number(res.count);
+      }
+      if (batch.length === 0) {
+        studioState.totalFieldsInBrain = studioState.fields.length;
+        break;
+      }
+
+      const seenIds = new Set(studioState.fields.map(f => f.id));
+      for (const f of batch) {
+        if (f?.id && !seenIds.has(f.id)) {
+          seenIds.add(f.id);
+          studioState.fields.push(f);
+          draftSelectedFieldTypes[f.id] = f.type || 'MATRIX';
+        }
+      }
+      studioState.fieldsCache.set(cacheKey, {
+        total: Math.max(studioState.totalFieldsInBrain, studioState.fields.length),
+        fields: [...studioState.fields]
+      });
+
+      if (offset === 0 || studioState.fields.length % 150 === 0) {
+        renderStudioFieldsList();
+      }
+      if (batch.length < batchSize) {
+        studioState.totalFieldsInBrain = Math.max(studioState.totalFieldsInBrain, studioState.fields.length);
+        break;
+      }
+    }
+  } catch (e) {
+    if (studioState.fields.length === 0) {
+      document.getElementById('studioFieldsList').innerHTML = `<div class="empty-state" style="color:var(--red);">Failed to load fields: ${escapeHtml(e.message)}</div>`;
+    } else {
+      alert(`Stopped loading fields early: ${e.message}`);
+    }
+  } finally {
+    if (progEl && token === studioState.fetchAbortToken) {
+      progEl.classList.add('hidden');
+      progEl.textContent = '';
+    }
+  }
+
+  if (token === studioState.fetchAbortToken && studioState.level === 'fields') {
+    renderStudioFieldsList();
+    return true;
+  }
+  return false;
+}
+
+function getFilteredStudioFields() {
+  const search = (document.getElementById('studioFieldSearch')?.value || '').trim().toLowerCase();
+  const hideSim = Boolean(document.getElementById('studioHideSimulated')?.checked);
+  return (studioState.fields || []).filter(f => {
+    if (hideSim && studioState.simulatedFieldsMap?.[f.id]?.count > 0) return false;
+    if (search) {
+      return String(f.id || '').toLowerCase().includes(search) ||
+        String(f.description || '').toLowerCase().includes(search);
+    }
+    return true;
+  });
+}
+
+function updateTopNPresetButtons() {
+  document.querySelectorAll('.studio-topn-btn').forEach(btn => {
+    const n = Number(btn.dataset.topn);
+    btn.classList.toggle('active-preset', studioState.selectedTopPreset === n);
+  });
+}
+
+function updateStudioSelectionBar() {
+  const dsId = studioState.dataset?.id || '';
+  const count = studioState.selectedFieldIds.size;
+  const lbl = document.getElementById('studioSelectedCountLabel');
+  const hint = document.getElementById('studioSelectedHint');
+  if (lbl) lbl.textContent = `${count} field${count === 1 ? '' : 's'} selected in ${dsId}`;
+  if (hint) {
+    hint.textContent = count > 0
+      ? 'Save Selection to Auto-Pilot or tap Save & Run Now'
+      : 'Tap Top 50 / 100 / 200 / 500 / 1000 or check individual fields below';
+  }
+}
+
+function renderStudioFieldsList() {
+  const ds = studioState.dataset;
+  const listEl = document.getElementById('studioFieldsList');
+  if (!ds || !listEl) return;
+
+  const total = Math.max(studioState.totalFieldsInBrain || 0, studioState.fields.length);
+  document.getElementById('studioFieldsSub').textContent =
+    `${ds.id} • Loaded ${studioState.fields.length.toLocaleString()} of ${total.toLocaleString()} fields • ${Number(ds.alphaCount || 0).toLocaleString()} alphas`;
+
+  const loadMoreBtn = document.getElementById('btnStudioLoadMoreFields');
+  if (loadMoreBtn) {
+    loadMoreBtn.classList.toggle('hidden', studioState.fields.length >= total);
+  }
+
+  updateStudioSelectionBar();
+  const rows = getFilteredStudioFields();
+  if (rows.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">No fields match your filter.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = rows.map((f, idx) => {
+    const checked = studioState.selectedFieldIds.has(f.id);
+    const covPct = f.coverage != null ? `${(Number(f.coverage) * 100).toFixed(1)}%` : 'N/A';
+    const simInfo = studioState.simulatedFieldsMap?.[f.id];
+    const simBadge = simInfo?.count > 0
+      ? `<span class="studio-stat-pill sim">✓ ${simInfo.count} sim${simInfo.bestSharpe != null ? ` • Best S: ${simInfo.bestSharpe.toFixed(2)}` : ''}</span>`
+      : `<span class="studio-stat-pill">Fresh</span>`;
+
+    return `
+      <div class="studio-field-card ${checked ? 'selected' : ''}">
+        <label class="studio-field-left">
+          <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleStudioFieldCheck('${escapeHtml(f.id)}', this.checked)" />
+          <div style="min-width:0; flex:1;">
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+              <span class="muted">#${idx + 1}</span>
+              <span class="studio-field-id">${escapeHtml(f.id)}</span>
+              <span class="mode-badge">${escapeHtml(f.type || 'MATRIX')}</span>
+            </div>
+            ${f.description ? `<div class="studio-field-desc">${escapeHtml(f.description)}</div>` : '<div style="height:4px;"></div>'}
+            <div class="studio-ds-stats">
+              <span class="studio-stat-pill alphas">🏆 ${Number(f.alphaCount || 0).toLocaleString()} alphas</span>
+              <span class="studio-stat-pill cov">📈 Cov: ${covPct}</span>
+              <span class="studio-stat-pill">👥 ${Number(f.userCount || 0).toLocaleString()} users</span>
+              ${simBadge}
+            </div>
+          </div>
+        </label>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="queueField('${escapeHtml(f.id)}','${escapeHtml(f.type || 'MATRIX')}','${escapeHtml(ds.id)}')">+ Run 1</button>
+      </div>
+    `;
+  }).join('');
+}
+
+window.toggleStudioFieldCheck = (fieldId, isChecked) => {
+  studioState.selectedTopPreset = null;
+  updateTopNPresetButtons();
+  if (isChecked) studioState.selectedFieldIds.add(fieldId);
+  else studioState.selectedFieldIds.delete(fieldId);
+  renderStudioFieldsList();
+};
+
+document.querySelectorAll('.studio-topn-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const n = Number(btn.dataset.topn || 50);
+    studioState.selectedTopPreset = n;
+    updateTopNPresetButtons();
+
+    const token = ++studioState.fetchAbortToken;
+    const ok = await ensureStudioFieldsLoaded(n, token);
+    if (!ok) return;
+
+    const topIds = studioState.fields.slice(0, n).map(f => f.id);
+    studioState.selectedFieldIds = new Set(topIds);
+    renderStudioFieldsList();
+  });
+});
+
+document.getElementById('btnStudioSelectAllLoaded')?.addEventListener('click', () => {
+  studioState.selectedTopPreset = null;
+  updateTopNPresetButtons();
+  getFilteredStudioFields().forEach(f => studioState.selectedFieldIds.add(f.id));
+  renderStudioFieldsList();
+});
+
+document.getElementById('btnStudioClearFields')?.addEventListener('click', () => {
+  studioState.selectedTopPreset = null;
+  updateTopNPresetButtons();
+  studioState.selectedFieldIds.clear();
+  renderStudioFieldsList();
+});
+
+document.getElementById('btnStudioLoadMoreFields')?.addEventListener('click', async () => {
+  const target = studioState.fields.length + 100;
+  const token = ++studioState.fetchAbortToken;
+  await ensureStudioFieldsLoaded(target, token);
+});
+
+document.getElementById('studioFieldSort')?.addEventListener('change', () => {
+  const n = studioState.selectedTopPreset || Math.max(studioState.fields.length, 100);
+  loadStudioFieldsFresh(Math.min(n, 200));
+});
+document.getElementById('studioFieldSearch')?.addEventListener('input', renderStudioFieldsList);
+document.getElementById('studioHideSimulated')?.addEventListener('change', renderStudioFieldsList);
+
+document.getElementById('btnStudioBackToDatasets')?.addEventListener('click', () => {
+  studioState.fetchAbortToken++;
+  if (studioState.category) openStudioDatasets(studioState.category.id, studioState.category.name);
+  else openStudioCategories();
+});
+
+async function saveStudioSelection(runNow = false) {
+  if (!selectedAccountId || !studioState.dataset?.id) return;
+  const ds = studioState.dataset;
+  const chosenIds = Array.from(studioState.selectedFieldIds);
+  if (chosenIds.length === 0) {
+    return alert('Please choose at least 1 field (or tap Top 50 / Top 100 / Top 200).');
+  }
+
+  // Keep chosen IDs ordered cleanly according to current field list order
+  const rankMap = new Map(studioState.fields.map((f, i) => [f.id, i]));
+  chosenIds.sort((a, b) => (rankMap.get(a) ?? 999999) - (rankMap.get(b) ?? 999999));
+
+  draftSelectedFieldsByDataset[ds.id] = chosenIds;
+  for (const f of studioState.fields) {
+    if (studioState.selectedFieldIds.has(f.id)) {
+      draftSelectedFieldTypes[f.id] = f.type || 'MATRIX';
+    }
+  }
+
+  const existingCats = getCheckedWsCategories();
+  const catId = studioState.category?.id;
+  const cats = catId ? Array.from(new Set([catId, ...existingCats])) : existingCats;
+  const existingDss = getWsOrderedDatasets().filter(id => id !== ds.id);
+  const dss = [ds.id, ...existingDss];
+  const foEl = document.getElementById('wsFieldOrder');
+  const sortOrder = document.getElementById('studioFieldSort')?.value || foEl?.value || '-alphaCount';
+
+  renderCategoryCheckboxes(cats, 'wsCategoriesCheckboxes');
+  setWsOrderedDatasets(dss);
+  if (foEl) foEl.value = sortOrder;
+  updateWsScopeSummary();
+
+  const btn = document.getElementById(runNow ? 'btnStudioSaveAndRun' : 'btnStudioSaveFields');
+  if (btn) btn.disabled = true;
+
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', buildWsSettingsPayload({
+      autoPilot: true,
+      categories: cats,
+      datasets: dss,
+      fieldOrder: sortOrder,
+      selectedFieldsByDataset: draftSelectedFieldsByDataset,
+      selectedFieldTypes: draftSelectedFieldTypes
+    }));
+    wsSettingsDirtyAccountId = null;
+    if (res.account) populateWsSettingsForm(res.account);
+
+    if (runNow) {
+      const acc = currentState?.accounts?.find(a => a.id === selectedAccountId);
+      if (acc?.status === 'PAUSED') {
+        await api(`/api/accounts/${selectedAccountId}/resume`, 'POST');
+      } else if (!acc || acc.status === 'STOPPED' || acc.status === 'AUTH_ERROR') {
+        await api(`/api/accounts/${selectedAccountId}/start`, 'POST');
+      }
+      switchWsTab('queue');
+      alert(`Saved ${chosenIds.length} field(s) in ${ds.id} and started simulation!`);
+    } else {
+      alert(`Saved ${chosenIds.length} selected field(s) for ${ds.id} to Auto-Pilot!`);
+    }
+  } catch (e) {
+    alert(`Failed to save/run selection: ${e.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.getElementById('btnStudioSaveFields')?.addEventListener('click', () => saveStudioSelection(false));
+document.getElementById('btnStudioSaveAndRun')?.addEventListener('click', () => saveStudioSelection(true));
 
 document.getElementById('btnWsQueueExprs').addEventListener('click', async () => {
   if (!selectedAccountId) return;
