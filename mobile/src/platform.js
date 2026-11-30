@@ -1,5 +1,7 @@
 // Pure-JS / Capacitor Native Platform Utilities (Zero Node dependencies)
-import { Capacitor, CapacitorCookies, CapacitorHttp } from '@capacitor/core';
+import { Capacitor, CapacitorCookies, CapacitorHttp, registerPlugin } from '@capacitor/core';
+
+const DirectHttp = registerPlugin('DirectHttp');
 
 export class TinyEventEmitter {
   constructor() {
@@ -129,15 +131,25 @@ export async function nativeFetch(url, options = {}) {
   if (!Object.keys(headers).some(k => k.toLowerCase() === 'accept')) {
     headers['Accept'] = 'application/json, text/plain, */*';
   }
-  const data = options.body;
+  const data = typeof options.body === 'string'
+    ? options.body
+    : (options.body != null ? JSON.stringify(options.body) : undefined);
 
-  const res = await CapacitorHttp.request({
-    url,
-    method: options.method || 'GET',
-    headers,
-    data,
-    responseType: 'text'
-  });
+  const useDirect = Boolean(Capacitor?.isPluginAvailable?.('DirectHttp'));
+  const res = useDirect
+    ? await DirectHttp.request({
+        url,
+        method: options.method || 'GET',
+        headers,
+        data
+      })
+    : await CapacitorHttp.request({
+        url,
+        method: options.method || 'GET',
+        headers,
+        data,
+        responseType: 'text'
+      });
 
   const rawHeaders = res.headers || {};
   return {
