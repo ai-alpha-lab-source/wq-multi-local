@@ -113,6 +113,7 @@ function renderState(state) {
   if (lockBtn) lockBtn.classList.toggle('hidden', !state.pinEnabled);
   const pinLbl = document.getElementById('pinStatusLabel');
   if (pinLbl) pinLbl.textContent = state.pinEnabled ? '(Active — Protected)' : '(Not set)';
+  if (state.ota) renderOtaState(state.ota);
   document.getElementById('accountCountLabel').textContent = state.totalAccounts;
   document.getElementById('btnOpenAddAccount').disabled = state.totalAccounts >= state.maxAccounts;
 
@@ -1023,6 +1024,54 @@ document.getElementById('pinLoginForm').addEventListener('submit', async (e) => 
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
+  }
+});
+
+function renderOtaState(ota) {
+  const sec = document.getElementById('otaSection');
+  if (!sec || !window.__WQ_BRIDGE__) return;
+  sec.classList.remove('hidden');
+  document.getElementById('otaCurrentVersion').textContent = ota.currentVersion || '2.0.0';
+  document.getElementById('otaStatusText').textContent = ota.lastError ? `Error: ${ota.lastError}` : (ota.message || 'Idle');
+  document.getElementById('setOtaEnabled').checked = ota.config?.enabled !== false;
+  const repoInput = document.getElementById('setOtaRepo');
+  if (document.activeElement !== repoInput) {
+    repoInput.value = ota.config?.repo || '';
+  }
+  const hint = document.getElementById('otaTokenHint');
+  if (hint) hint.textContent = ota.config?.hasToken ? '(Saved)' : '(for private repo)';
+}
+
+document.getElementById('btnSaveOtaConfig')?.addEventListener('click', async () => {
+  const payload = {
+    enabled: document.getElementById('setOtaEnabled').checked,
+    repo: document.getElementById('setOtaRepo').value.trim()
+  };
+  const tok = document.getElementById('setOtaToken').value.trim();
+  if (tok) payload.token = tok;
+  try {
+    const res = await api('/api/ota/config', 'POST', payload);
+    document.getElementById('setOtaToken').value = '';
+    if (res.ota) renderOtaState(res.ota);
+    alert('OTA update settings saved!');
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+document.getElementById('btnCheckOtaNow')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btnCheckOtaNow');
+  btn.disabled = true;
+  btn.textContent = '⏳ Checking...';
+  try {
+    const res = await api('/api/ota/check', 'POST', { forceImmediate: true });
+    if (res.ota) renderOtaState(res.ota);
+    alert(res.ota?.lastError ? `OTA Error: ${res.ota.lastError}` : (res.ota?.message || 'Checked.'));
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Check & Update Now';
   }
 });
 

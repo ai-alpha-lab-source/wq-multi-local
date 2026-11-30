@@ -1,12 +1,53 @@
-name: Build Android Tablet APK
+name: Build Android Tablet APK & OTA Update
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
+  publish-ota:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install
+
+      - name: Build OTA bundle & manifest
+        working-directory: mobile
+        env:
+          OTA_VERSION: "2.0.${{ github.run_number }}"
+        run: |
+          npm run build:www
+          (cd www && zip -r ../www.zip .)
+          cp www/ota-version.json ota-manifest.json
+
+      - name: Publish OTA Release (ota-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OTA_VERSION: "2.0.${{ github.run_number }}"
+        run: |
+          if gh release view ota-latest >/dev/null 2>&1; then
+            gh release edit ota-latest --title "OTA v${OTA_VERSION}" --notes "Automatic OTA web bundle v${OTA_VERSION} (${GITHUB_SHA})"
+            gh release upload ota-latest mobile/www.zip mobile/ota-manifest.json --clobber
+          else
+            gh release create ota-latest mobile/www.zip mobile/ota-manifest.json --title "OTA v${OTA_VERSION}" --notes "Automatic OTA web bundle v${OTA_VERSION} (${GITHUB_SHA})"
+          fi
+
   build-apk:
+    needs: publish-ota
     runs-on: ubuntu-latest
 
     steps:
@@ -30,6 +71,8 @@ jobs:
 
       - name: Build tablet web bundle
         working-directory: mobile
+        env:
+          OTA_VERSION: "2.0.${{ github.run_number }}"
         run: npm run build:www
 
       - name: Initialize & sync Capacitor Android
@@ -47,3 +90,8 @@ jobs:
         with:
           name: WQ-Agent-Tablet-APK
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Attach APK to ota-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload ota-latest mobile/android/app/build/outputs/apk/debug/app-debug.apk --clobber

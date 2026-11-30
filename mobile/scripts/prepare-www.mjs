@@ -1,4 +1,4 @@
-// Copies public/ into mobile/www/, bundles mobile-bridge.js, and injects it into index.html
+// Copies public/ into mobile/www/, bundles mobile-bridge.js, stamps ota-version.json, and injects bundle into index.html
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,6 +9,12 @@ const mobileDir = path.resolve(__dirname, '..');
 const rootDir = path.resolve(mobileDir, '..');
 const publicDir = path.join(rootDir, 'public');
 const wwwDir = path.join(mobileDir, 'www');
+const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileDir, 'package.json'), 'utf-8'));
+
+const otaVersion = process.env.OTA_VERSION
+  || (process.env.GITHUB_RUN_NUMBER
+    ? `${mobilePkg.version.split('.')[0]}.${mobilePkg.version.split('.')[1]}.${process.env.GITHUB_RUN_NUMBER}`
+    : `${mobilePkg.version}-local`);
 
 fs.rmSync(wwwDir, { recursive: true, force: true });
 fs.mkdirSync(wwwDir, { recursive: true });
@@ -17,6 +23,15 @@ for (const file of fs.readdirSync(publicDir)) {
   if (file === 'sw.js') continue; // Service worker not needed inside native APK
   fs.copyFileSync(path.join(publicDir, file), path.join(wwwDir, file));
 }
+
+fs.writeFileSync(
+  path.join(wwwDir, 'ota-version.json'),
+  JSON.stringify({
+    version: otaVersion,
+    commit: process.env.GITHUB_SHA ? process.env.GITHUB_SHA.slice(0, 7) : 'local',
+    builtAt: new Date().toISOString()
+  }, null, 2)
+);
 
 await esbuild.build({
   entryPoints: [path.join(mobileDir, 'src', 'mobile-bridge.js')],
@@ -34,4 +49,4 @@ html = html.replace(
   '<script src="mobile-bundle.js"></script>\n  <script src="app.js"></script>'
 );
 fs.writeFileSync(indexPath, html);
-console.log('Built standalone tablet web bundle in mobile/www/');
+console.log(`Built standalone tablet web bundle in mobile/www/ (version ${otaVersion})`);

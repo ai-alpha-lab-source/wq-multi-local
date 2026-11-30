@@ -1,9 +1,11 @@
 // In-App Bridge connecting public/app.js directly to the Tablet Engine (Zero Server Needed)
 import { TabletStorage } from './storage.js';
 import { TabletMultiAccountManager } from './tablet-engine.js';
+import { TabletOtaUpdater } from './ota-updater.js';
 
 export function createTabletBridge(storage = new TabletStorage()) {
   let manager = null;
+  let otaUpdater = null;
   let unlocked = true;
   let wakeLock = null;
   const statusListeners = new Set();
@@ -28,13 +30,25 @@ export function createTabletBridge(storage = new TabletStorage()) {
     manager = new TabletMultiAccountManager(storage);
     unlocked = !manager.hasDashboardPin();
 
+    otaUpdater = new TabletOtaUpdater(storage, {
+      isBusyRunning: () => manager.getGlobalSnapshot().globalStatus === 'RUNNING',
+      onStatus: () => {
+        const snap = manager.getGlobalSnapshot();
+        snap.ota = otaUpdater.getSnapshot();
+        for (const fn of statusListeners) fn(snap);
+      }
+    });
+
     manager.on('status-update', (snapshot) => {
       syncWakeLock(snapshot.globalStatus);
+      snapshot.ota = otaUpdater.getSnapshot();
       for (const fn of statusListeners) fn(snapshot);
     });
     manager.on('log', (entry) => {
       for (const fn of logListeners) fn(entry);
     });
+
+    await otaUpdater.init();
     return manager;
   })();
 
@@ -88,7 +102,25 @@ export function createTabletBridge(storage = new TabletStorage()) {
       };
     }
 
-    if (pathname === '/api/status' && upperMethod === 'GET') return manager.getGlobalSnapshot();
+    if (pathname === '/api/status' && upperMethod === 'GET') {
+      const snap = manager.getGlobalSnapshot();
+      snap.ota = otaUpdater ? otaUpdater.getSnapshot() : null;
+      return snap;
+    }
+    if (pathname === '/api/ota/status' && upperMethod === 'GET') {
+      return otaUpdater.getSnapshot();
+    }
+    if (pathname === '/api/ota/config' && upperMethod === 'POST') {
+      const ota = otaUpdater.saveConfig(body || {});
+      return { success: true, ota };
+    }
+    if (pathname === '/api/ota/check' && upperMethod === 'POST') {
+      const ota = await otaUpdater.checkAndApply({
+        silent: false,
+        forceImmediate: Boolean(body?.forceImmediate)
+      });
+      return { success: true, ota };
+    }
     if (pathname === '/api/logs' && upperMethod === 'GET') return manager.logs.slice(0, 200);
 
     // Accounts CRUD

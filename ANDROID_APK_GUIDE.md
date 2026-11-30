@@ -1,16 +1,17 @@
-# Standalone Android Tablet APK Build Guide (`WQ Agent`)
+# Standalone Android Tablet APK + Automatic Silent OTA Update Guide (`WQ Agent`)
 
-Yeh Android `.apk` **100% standalone** hai — isko chalane ke liye **na laptop on rakhne ki zaroorat hai, na kisi cloud server ki**. Saare accounts, simulation history, aur **Alpha Memory** aapke tablet ki apni local storage (`IndexedDB`) mein save hoti hai aur WorldQuant Brain API seedha tablet se chalta hai (`CapacitorHttp`).
+Yeh Android `.apk` **100% standalone** hai — isko chalane ke liye **na laptop on rakhne ki zaroorat hai, na kisi cloud server ki**. Saare accounts, simulation history, aur **Alpha Memory** aapke tablet ki apni storage (`IndexedDB`) mein save hoti hai.
 
-## PC Par Bina Android Studio Ke `.apk` Kaise Banayein (Free GitHub Actions)
+## Automatic Silent OTA Updates Kaise Kaam Karte Hain
+1. Jab bhi code change hokar GitHub par push hota hai, `.github/workflows/build-apk.yml` **~20 seconds** mein naya `www.zip` + `ota-manifest.json` (`ota-latest` release) publish kar deta hai.
+2. Tablet par **WQ Agent** open hote hi background mein update check karta hai:
+   - Agar koi simulation **nahi chal rahi** (`STOPPED`), toh update turant download hokar automatically apply/reload ho jata hai.
+   - Agar simulations **chal rahi hain** (`RUNNING`), toh update background mein download & stage ho jata hai aur next restart par apply hota hai (running simulations nahi toot-ti!).
+3. **Private Repo Setup (1-Time Only):**
+   - Agar aapka GitHub repo **Private** hai, toh GitHub → Settings → Developer settings → **Personal access tokens (Fine-grained)** se sirf `wq-multi-local` repo par **Contents: Read-only** token banayein.
+   - Tablet app ke **Classic Settings & Alerts → 🔄 Automatic Silent OTA Updates** mein token paste karke **Save Update Settings** dabayein. *(Agar repo Public kar dein, toh token ki bhi zaroorat nahi hai.)*
 
-1. **GitHub par ek free private repository banayein** (https://github.com/new).
-2. Is poori folder (`d:\wq-multi-local`) ki files (including `.github/`, `mobile/`, `public/`, `src/`, `package.json`) ko us repo mein upload / push karein. *(Note: `data/` aur `node_modules/` `.gitignore` mein hain — upload nahi honge.)*
-3. GitHub repo mein **Actions** tab kholein → **Build Android Tablet APK** workflow automatically chalega (ya **Run workflow** button dabayein).
-4. ~3 minute mein build green ho jayega — niche **Artifacts** section se **`WQ-Agent-Tablet-APK`** download karein (ZIP ke andar `app-debug.apk` milega).
-5. `app-debug.apk` ko apne Android tablet mein bhejein aur tap karke **Install** kar lein!
-
-## Tablet Par Chalane Ke Zaroori Tips
-- **First Time Sync:** App kholne ke baad apne accounts add karein aur **🔄 Sync All** dabayein taaki aapke Brain account ke pehle se simulated/unsubmitted alphas tablet memory mein aa jayein.
-- **Screen Awake & Battery:** Jab simulations chal rahi hon, app automatically screen wake-lock rakhta hai. Better reliability ke liye Android Settings → Apps → **WQ Agent** → Battery → **Unrestricted** set kar dein.
-- **Backup:** Schedule & Backup tab se kabhi bhi **Export JSON Backup** karke apni tablet memory ka backup save kar sakte hain.
+## Fresh `.apk` Install Karna
+- GitHub Actions → **WQ-Agent-Tablet-APK** artifact (ya `ota-latest` release se `app-debug.apk`) download karein aur tablet par install karein.
+- First-time install ke baad **🔄 Sync All** dabayein taaki aapke Brain account ke pehle se simulated/unsubmitted alphas tablet memory mein aa jayein.
+- Android Settings → Apps → **WQ Agent** → Battery → **Unrestricted** set kar dein.

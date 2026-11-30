@@ -479,6 +479,30 @@
             <button type="button" id="btnSavePin" class="btn btn-primary btn-sm">Save PIN</button>
             <button type="button" id="btnClearPin" class="btn btn-secondary btn-sm">Remove PIN</button>
           </div>
+
+          <div id="otaSection" class="hidden">
+            <div class="section-divider" style="margin:18px 0;"></div>
+            <h2>🔄 Automatic Silent OTA Updates</h2>
+            <p class="muted">App checks GitHub Releases automatically and updates itself without reinstalling APK.</p>
+            <div class="tablet-urls-box" style="margin-top:8px;">
+              <div>Version: <strong id="otaCurrentVersion">2.0.0</strong> • Status: <span id="otaStatusText" class="muted">Idle</span></div>
+            </div>
+            <div class="form-row checkboxes" style="margin-top:10px;">
+              <label class="inline-check"><input type="checkbox" id="setOtaEnabled" checked /> Auto-check &amp; apply updates silently</label>
+            </div>
+            <div class="form-row">
+              <label>GitHub Repo (owner/name)
+                <input type="text" id="setOtaRepo" placeholder="ai-alpha-lab-source/wq-multi-local" />
+              </label>
+              <label>Read-Only GitHub Token <span id="otaTokenHint" class="muted">(for private repo)</span>
+                <input type="password" id="setOtaToken" placeholder="Optional if repo is public" />
+              </label>
+            </div>
+            <div class="panel-actions">
+              <button type="button" id="btnSaveOtaConfig" class="btn btn-primary btn-sm">Save Update Settings</button>
+              <button type="button" id="btnCheckOtaNow" class="btn btn-secondary btn-sm">🔄 Check &amp; Update Now</button>
+            </div>
+          </div>
         </div>
       </form>
     </section>

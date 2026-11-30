@@ -8,6 +8,10 @@
     },
     "CapacitorCookies": {
       "enabled": false
+    },
+    "CapacitorUpdater": {
+      "autoUpdate": false,
+      "resetWhenUpdate": true
     }
   },
   "android": {
