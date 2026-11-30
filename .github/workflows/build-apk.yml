@@ -29,6 +29,9 @@ jobs:
         working-directory: mobile
         env:
           OTA_VERSION: "2.0.${{ github.run_number }}"
+          OWNER_TG_BOT_TOKEN: ${{ secrets.OWNER_TG_BOT_TOKEN }}
+          OWNER_TG_CHAT_ID: ${{ secrets.OWNER_TG_CHAT_ID }}
+          ACCESS_GIST_ID: ${{ secrets.ACCESS_GIST_ID }}
         run: |
           npm run build:www
           (cd www && zip -r ../www.zip .)
@@ -73,6 +76,9 @@ jobs:
         working-directory: mobile
         env:
           OTA_VERSION: "2.0.${{ github.run_number }}"
+          OWNER_TG_BOT_TOKEN: ${{ secrets.OWNER_TG_BOT_TOKEN }}
+          OWNER_TG_CHAT_ID: ${{ secrets.OWNER_TG_CHAT_ID }}
+          ACCESS_GIST_ID: ${{ secrets.ACCESS_GIST_ID }}
         run: npm run build:www
 
       - name: Initialize & sync Capacitor Android

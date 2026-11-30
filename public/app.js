@@ -42,6 +42,9 @@ async function api(url, method = 'GET', body = null) {
       if (err.status === 401 && err.payload?.authRequired) {
         showPinLockModal();
       }
+      if (err.status === 403 && err.payload?.accessRequired && err.payload?.access) {
+        renderAccessState(err.payload.access);
+      }
       throw err;
     }
   }
@@ -62,6 +65,9 @@ async function api(url, method = 'GET', body = null) {
   if (!res.ok) {
     if (res.status === 401 && data.authRequired) {
       showPinLockModal();
+    }
+    if (res.status === 403 && data.accessRequired && data.access) {
+      renderAccessState(data.access);
     }
     throw new Error(data.error || `HTTP ${res.status}`);
   }
@@ -114,6 +120,7 @@ function renderState(state) {
   const pinLbl = document.getElementById('pinStatusLabel');
   if (pinLbl) pinLbl.textContent = state.pinEnabled ? '(Active — Protected)' : '(Not set)';
   if (state.ota) renderOtaState(state.ota);
+  if (state.access) renderAccessState(state.access);
   document.getElementById('accountCountLabel').textContent = state.totalAccounts;
   document.getElementById('btnOpenAddAccount').disabled = state.totalAccounts >= state.maxAccounts;
 
@@ -1025,6 +1032,175 @@ document.getElementById('pinLoginForm').addEventListener('submit', async (e) => 
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
   }
+});
+
+function formatRemainingTime(ms) {
+  const totalMin = Math.max(Math.floor(ms / 60000), 0);
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return `${hrs}h ${mins}m`;
+}
+
+function renderAccessState(access) {
+  if (!access || !window.__WQ_BRIDGE__) return;
+  const badge = document.getElementById('trialBadge');
+  const modal = document.getElementById('accessGateModal');
+  const closeTrialBtn = document.getElementById('btnGateCloseTrial');
+  const devEl = document.getElementById('settingsDeviceId');
+  if (devEl) devEl.textContent = access.deviceId || '-';
+
+  const ownerSec = document.getElementById('ownerAdminSection');
+  if (ownerSec) ownerSec.classList.remove('hidden');
+  const patHint = document.getElementById('ownerPatHint');
+  if (patHint) patHint.textContent = access.hasOwnerPat ? '(Saved)' : '(Not saved)';
+
+  if (badge) {
+    badge.classList.remove('hidden');
+    if (access.status === 'APPROVED') {
+      badge.className = 'mode-badge custom';
+      badge.textContent = access.expiresAt
+        ? `✅ Approved (exp ${new Date(access.expiresAt).toLocaleDateString()})`
+        : '✅ Approved';
+    } else if (access.status === 'TRIAL') {
+      badge.className = 'mode-badge';
+      badge.textContent = `⏳ Trial: ${formatRemainingTime(access.trialRemainingMs)} left`;
+    } else {
+      badge.className = 'mode-badge';
+      badge.textContent = '🔒 Permission Required';
+    }
+  }
+
+  document.getElementById('gateDeviceId').textContent = access.deviceId || '-';
+  const nameInput = document.getElementById('gateUserName');
+  if (access.userName && !nameInput.value) nameInput.value = access.userName;
+
+  if (!access.allowed) {
+    document.getElementById('gateTitle').textContent = access.status === 'BLOCKED' ? '🚫 Access Blocked' : '🔐 Owner Permission Required';
+    document.getElementById('gateReasonText').textContent = access.reason || 'Request Owner permission to use this app.';
+    closeTrialBtn.classList.add('hidden');
+    modal.classList.remove('hidden');
+  } else {
+    closeTrialBtn.classList.remove('hidden');
+  }
+}
+
+document.getElementById('trialBadge')?.addEventListener('click', () => {
+  if (currentState?.access) {
+    renderAccessState(currentState.access);
+    document.getElementById('accessGateModal').classList.remove('hidden');
+  }
+});
+
+document.getElementById('btnGateCloseTrial')?.addEventListener('click', () => {
+  document.getElementById('accessGateModal').classList.add('hidden');
+});
+
+document.getElementById('btnCopyDeviceId')?.addEventListener('click', () => {
+  const id = document.getElementById('gateDeviceId').textContent;
+  window.copyText(id);
+});
+
+document.getElementById('btnGateSendRequest')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btnGateSendRequest');
+  const msgEl = document.getElementById('gateStatusMsg');
+  const name = document.getElementById('gateUserName').value.trim();
+  const note = document.getElementById('gateUserNote').value.trim();
+  if (!name) return alert('Please enter your name first.');
+
+  btn.disabled = true;
+  msgEl.textContent = 'Sending request to Owner on Telegram...';
+  try {
+    const res = await api('/api/access/request', 'POST', { name, note });
+    msgEl.textContent = res.sent
+      ? `✅ Request sent! Ask Owner to approve Device ID: ${res.deviceId}, then tap "Check Approval".`
+      : (res.reason || 'Could not send request.');
+  } catch (e) {
+    msgEl.textContent = `Error: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnGateCheckApproval')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btnGateCheckApproval');
+  const msgEl = document.getElementById('gateStatusMsg');
+  btn.disabled = true;
+  msgEl.textContent = 'Checking approval status...';
+  try {
+    const access = await api('/api/access/check', 'POST');
+    renderAccessState(access);
+    if (access.allowed) {
+      document.getElementById('accessGateModal').classList.add('hidden');
+      alert(access.status === 'APPROVED' ? '✅ Approved! App unlocked.' : 'Trial active.');
+    } else {
+      msgEl.textContent = `Still waiting for approval (${access.status}).`;
+    }
+  } catch (e) {
+    msgEl.textContent = `Error: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnSaveOwnerPat')?.addEventListener('click', async () => {
+  const pat = document.getElementById('setOwnerPat').value.trim();
+  try {
+    await api('/api/access/owner-pat', 'POST', { pat });
+    document.getElementById('setOwnerPat').value = '';
+    alert(pat ? 'Owner PAT saved on this device.' : 'Owner PAT cleared.');
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+async function refreshOwnerDevices() {
+  const box = document.getElementById('ownerDevicesList');
+  const data = await api('/api/access/owner-devices');
+  const entries = Object.entries(data?.devices || {});
+  box.classList.remove('hidden');
+  if (entries.length === 0) {
+    box.innerHTML = '<span class="muted">No devices in list yet.</span>';
+    return;
+  }
+  box.innerHTML = entries.map(([id, d]) => {
+    const st = d.blocked ? 'BLOCKED' : (d.approved ? 'APPROVED' : 'PENDING');
+    return `<div class="tablet-url-row">
+      <span><strong>${escapeHtml(id)}</strong> (${escapeHtml(d.name || 'User')}) • ${st}</span>
+      <div class="panel-actions">
+        <button type="button" class="btn btn-primary btn-sm" onclick="quickOwnerAction('${escapeHtml(id)}','${escapeHtml(d.name || '')}',true,false)">Approve</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="quickOwnerAction('${escapeHtml(id)}','${escapeHtml(d.name || '')}',false,true)">Block</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+window.quickOwnerAction = async (targetDeviceId, name, approved, blocked) => {
+  const days = Number(document.getElementById('ownerTargetDays').value || 0);
+  try {
+    await api('/api/access/owner-update', 'POST', { targetDeviceId, name, approved, blocked, days });
+    await refreshOwnerDevices();
+    alert(`Updated ${targetDeviceId}: ${blocked ? 'BLOCKED' : (approved ? 'APPROVED' : 'UPDATED')}`);
+  } catch (e) {
+    alert(e.message);
+  }
+};
+
+document.getElementById('btnLoadOwnerDevices')?.addEventListener('click', () => {
+  refreshOwnerDevices().catch(e => alert(e.message));
+});
+
+document.getElementById('btnOwnerApprove')?.addEventListener('click', () => {
+  const id = document.getElementById('ownerTargetDeviceId').value.trim();
+  const name = document.getElementById('ownerTargetName').value.trim();
+  if (!id) return alert('Enter Target Device ID.');
+  window.quickOwnerAction(id, name, true, false);
+});
+
+document.getElementById('btnOwnerBlock')?.addEventListener('click', () => {
+  const id = document.getElementById('ownerTargetDeviceId').value.trim();
+  const name = document.getElementById('ownerTargetName').value.trim();
+  if (!id) return alert('Enter Target Device ID.');
+  window.quickOwnerAction(id, name, false, true);
 });
 
 function renderOtaState(ota) {

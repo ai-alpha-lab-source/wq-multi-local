@@ -24,6 +24,7 @@
       </div>
     </div>
     <div class="global-controls">
+      <span id="trialBadge" class="mode-badge hidden" style="cursor:pointer;" title="Tap to view License / Request Approval"></span>
       <span id="globalStatusPill" class="status-pill stopped">STOPPED</span>
       <button id="btnStartAll" class="btn btn-primary">▶ Start All</button>
       <button id="btnPauseAll" class="btn btn-warn" disabled>⏸ Pause All</button>
@@ -503,6 +504,37 @@
               <button type="button" id="btnCheckOtaNow" class="btn btn-secondary btn-sm">🔄 Check &amp; Update Now</button>
             </div>
           </div>
+
+          <div id="ownerAdminSection" class="hidden">
+            <div class="section-divider" style="margin:18px 0;"></div>
+            <h2>👑 Owner Access Control (Approve / Block Devices)</h2>
+            <p class="muted">Device ID: <code id="settingsDeviceId">-</code> • Use only on Owner's device to approve/block other tablets.</p>
+            <div class="form-row" style="margin-top:8px;">
+              <label>Owner GitHub PAT (Gist scope) <span id="ownerPatHint" class="muted">(Not saved)</span>
+                <input type="password" id="setOwnerPat" placeholder="ghp_... (only on Owner tablet)" />
+              </label>
+            </div>
+            <div class="panel-actions">
+              <button type="button" id="btnSaveOwnerPat" class="btn btn-primary btn-sm">Save Owner PAT</button>
+              <button type="button" id="btnLoadOwnerDevices" class="btn btn-secondary btn-sm">📋 Load Devices</button>
+            </div>
+            <div class="form-row" style="margin-top:10px;">
+              <label>Target Device ID
+                <input type="text" id="ownerTargetDeviceId" placeholder="e.g. WQ-8F2A-19C4" />
+              </label>
+              <label>User Name
+                <input type="text" id="ownerTargetName" placeholder="e.g. Rahul" />
+              </label>
+              <label>Days (0 = Lifetime)
+                <input type="number" id="ownerTargetDays" min="0" value="30" />
+              </label>
+            </div>
+            <div class="panel-actions">
+              <button type="button" id="btnOwnerApprove" class="btn btn-primary btn-sm">✅ Approve Device</button>
+              <button type="button" id="btnOwnerBlock" class="btn btn-danger btn-sm">🚫 Block Device</button>
+            </div>
+            <div id="ownerDevicesList" class="tablet-urls-box hidden" style="margin-top:10px;"></div>
+          </div>
         </div>
       </form>
     </section>
@@ -599,6 +631,34 @@
           <button type="submit" class="btn btn-primary">Save Account</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- OWNER PERMISSION GATE MODAL -->
+  <div id="accessGateModal" class="modal hidden" style="z-index:200;">
+    <div class="modal-card" style="max-width:480px;">
+      <h2 id="gateTitle">🔐 Owner Permission Required</h2>
+      <p id="gateReasonText" class="muted" style="margin-bottom:12px;">Your 1-day free trial has ended. Send a permission request to the Owner on Telegram to unlock this app.</p>
+      <div class="tablet-urls-box" style="margin-bottom:12px;">
+        <div class="tablet-url-row">
+          <span>Your Device ID: <strong id="gateDeviceId" class="mono">-</strong></span>
+          <button type="button" id="btnCopyDeviceId" class="btn btn-secondary btn-sm">Copy ID</button>
+        </div>
+      </div>
+      <label>Your Name
+        <input type="text" id="gateUserName" placeholder="Enter your name" />
+      </label>
+      <label>Note / Message (Optional)
+        <input type="text" id="gateUserNote" placeholder="e.g. Please approve my tablet" />
+      </label>
+      <div id="gateStatusMsg" class="muted" style="margin-bottom:10px;"></div>
+      <div class="modal-actions" style="flex-wrap:wrap; justify-content:space-between;">
+        <button type="button" id="btnGateCloseTrial" class="btn btn-secondary hidden">Continue Trial</button>
+        <div class="panel-actions" style="flex:1; justify-content:flex-end;">
+          <button type="button" id="btnGateCheckApproval" class="btn btn-secondary">🔄 Check Approval</button>
+          <button type="button" id="btnGateSendRequest" class="btn btn-primary">📲 Request Permission</button>
+        </div>
+      </div>
     </div>
   </div>
 

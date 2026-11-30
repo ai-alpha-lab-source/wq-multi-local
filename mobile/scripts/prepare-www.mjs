@@ -39,6 +39,11 @@ await esbuild.build({
   format: 'iife',
   platform: 'browser',
   target: ['es2020'],
+  define: {
+    __OWNER_TG_BOT_TOKEN__: JSON.stringify(process.env.OWNER_TG_BOT_TOKEN || ''),
+    __OWNER_TG_CHAT_ID__: JSON.stringify(process.env.OWNER_TG_CHAT_ID || ''),
+    __ACCESS_GIST_ID__: JSON.stringify(process.env.ACCESS_GIST_ID || 'd331682d46b21c851b84ff903d624e1d')
+  },
   outfile: path.join(wwwDir, 'mobile-bundle.js')
 });
 

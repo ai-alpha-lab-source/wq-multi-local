@@ -2,12 +2,15 @@
 import { TabletStorage } from './storage.js';
 import { TabletMultiAccountManager } from './tablet-engine.js';
 import { TabletOtaUpdater } from './ota-updater.js';
+import { TabletAccessGate } from './access-gate.js';
 
-export function createTabletBridge(storage = new TabletStorage()) {
+export function createTabletBridge(storage = new TabletStorage(), options = {}) {
   let manager = null;
   let otaUpdater = null;
+  let accessGate = null;
   let unlocked = true;
   let wakeLock = null;
+  let accessTimer = null;
   const statusListeners = new Set();
   const logListeners = new Set();
 
@@ -25,30 +28,57 @@ export function createTabletBridge(storage = new TabletStorage()) {
     }
   }
 
+  function buildFullSnapshot(base = null) {
+    const snap = base || manager.getGlobalSnapshot();
+    snap.ota = otaUpdater ? otaUpdater.getSnapshot() : null;
+    snap.access = accessGate ? accessGate.getSnapshot() : null;
+    return snap;
+  }
+
   const readyPromise = (async () => {
     await storage.init();
     manager = new TabletMultiAccountManager(storage);
     unlocked = !manager.hasDashboardPin();
 
+    accessGate = new TabletAccessGate(storage, {
+      onChange: (accessSnap) => {
+        if (!accessSnap.allowed && manager.getGlobalSnapshot().globalStatus !== 'STOPPED') {
+          manager.stopAll({ clearQueue: false });
+        }
+        const snap = buildFullSnapshot();
+        for (const fn of statusListeners) fn(snap);
+      }
+    });
+
     otaUpdater = new TabletOtaUpdater(storage, {
       isBusyRunning: () => manager.getGlobalSnapshot().globalStatus === 'RUNNING',
       onStatus: () => {
-        const snap = manager.getGlobalSnapshot();
-        snap.ota = otaUpdater.getSnapshot();
+        const snap = buildFullSnapshot();
         for (const fn of statusListeners) fn(snap);
       }
     });
 
     manager.on('status-update', (snapshot) => {
       syncWakeLock(snapshot.globalStatus);
-      snapshot.ota = otaUpdater.getSnapshot();
-      for (const fn of statusListeners) fn(snapshot);
+      const full = buildFullSnapshot(snapshot);
+      for (const fn of statusListeners) fn(full);
     });
     manager.on('log', (entry) => {
       for (const fn of logListeners) fn(entry);
     });
+    manager.on('alpha-completed', (alpha) => {
+      if (alpha?.passed) {
+        accessGate.reportPassedAlpha(alpha).catch(() => {});
+      }
+    });
 
-    await otaUpdater.init();
+    if (!options.skipNetworkInit) {
+      await accessGate.evaluateAccess();
+      await otaUpdater.init();
+      accessTimer = setInterval(() => {
+        accessGate.evaluateAccess().catch(() => {});
+      }, 5 * 60 * 1000);
+    }
     return manager;
   })();
 
@@ -102,10 +132,28 @@ export function createTabletBridge(storage = new TabletStorage()) {
       };
     }
 
+    if (pathname === '/api/access/status' && upperMethod === 'GET') {
+      return accessGate.getSnapshot();
+    }
+    if (pathname === '/api/access/check' && upperMethod === 'POST') {
+      return await accessGate.evaluateAccess();
+    }
+    if (pathname === '/api/access/request' && upperMethod === 'POST') {
+      return await accessGate.requestOwnerPermission(body || {});
+    }
+    if (pathname === '/api/access/owner-pat' && upperMethod === 'POST') {
+      return { success: true, hasOwnerPat: accessGate.saveOwnerPat(body?.pat) };
+    }
+    if (pathname === '/api/access/owner-devices' && upperMethod === 'GET') {
+      return await accessGate.ownerListDevices();
+    }
+    if (pathname === '/api/access/owner-update' && upperMethod === 'POST') {
+      const updated = await accessGate.ownerUpdateDevice(body || {});
+      return { success: true, data: updated, access: accessGate.getSnapshot() };
+    }
+
     if (pathname === '/api/status' && upperMethod === 'GET') {
-      const snap = manager.getGlobalSnapshot();
-      snap.ota = otaUpdater ? otaUpdater.getSnapshot() : null;
-      return snap;
+      return buildFullSnapshot();
     }
     if (pathname === '/api/ota/status' && upperMethod === 'GET') {
       return otaUpdater.getSnapshot();
@@ -120,6 +168,15 @@ export function createTabletBridge(storage = new TabletStorage()) {
         forceImmediate: Boolean(body?.forceImmediate)
       });
       return { success: true, ota };
+    }
+
+    if (!accessGate.isAllowed() && pathname !== '/api/logs') {
+      throw makeHttpError(403, {
+        success: false,
+        accessRequired: true,
+        access: accessGate.getSnapshot(),
+        error: accessGate.state.reason || 'Owner permission required.'
+      });
     }
     if (pathname === '/api/logs' && upperMethod === 'GET') return manager.logs.slice(0, 200);
 
