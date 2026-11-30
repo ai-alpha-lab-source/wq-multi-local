@@ -12,6 +12,23 @@ if (!fs.existsSync(androidDir)) {
   execSync('npx cap add android', { cwd: mobileDir, stdio: 'inherit' });
 }
 
+const variablesPath = path.join(androidDir, 'variables.gradle');
+if (fs.existsSync(variablesPath)) {
+  let vars = fs.readFileSync(variablesPath, 'utf-8');
+  vars = vars.replace(/compileSdkVersion\s*=\s*\d+/, 'compileSdkVersion = 35');
+  vars = vars.replace(/targetSdkVersion\s*=\s*\d+/, 'targetSdkVersion = 35');
+  fs.writeFileSync(variablesPath, vars);
+}
+
+const gradlePropsPath = path.join(androidDir, 'gradle.properties');
+if (fs.existsSync(gradlePropsPath)) {
+  let props = fs.readFileSync(gradlePropsPath, 'utf-8');
+  if (!props.includes('android.suppressUnsupportedCompileSdk')) {
+    props += '\nandroid.suppressUnsupportedCompileSdk=35\n';
+    fs.writeFileSync(gradlePropsPath, props);
+  }
+}
+
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf-8');
