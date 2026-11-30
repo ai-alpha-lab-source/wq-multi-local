@@ -2,7 +2,7 @@
 import { ClassicExpressionGenerator, DEFAULT_DAYS, MATRIX_OPERATORS } from '../../src/expression-generator.js';
 import { TinyEventEmitter, randomHex, toBase64, sha256Hex, nativeFetch } from './platform.js';
 
-export const MAX_ACCOUNTS = 1;
+export const MAX_ACCOUNTS = 10;
 
 function getLocalDateKey(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
@@ -16,10 +16,15 @@ function getLocalDateKey(d = new Date()) {
 function extractSessionCookie(setCookieHeader) {
   if (!setCookieHeader) return null;
   const raw = String(setCookieHeader);
+  const parts = raw.split(/,\s*(?=[A-Za-z0-9_.-]+=)/);
+  const pairs = [];
+  for (const part of parts) {
+    const kv = part.split(';')[0]?.trim();
+    if (kv && kv.includes('=')) pairs.push(kv);
+  }
+  if (pairs.length > 0) return pairs.join('; ');
   const tokenMatch = raw.match(/(?:^|[,\s])(t=[^;\s,]+)/);
-  if (tokenMatch) return tokenMatch[1];
-  const firstPair = raw.split(';')[0]?.trim();
-  return firstPair && firstPair.includes('=') ? firstPair : null;
+  return tokenMatch ? tokenMatch[1] : null;
 }
 
 export class TabletWorldQuantClient extends TinyEventEmitter {
@@ -224,7 +229,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     });
     if (res.status === 201) {
       const location = res.headers.get('location');
-      const simId = location ? location.split('/').pop() : null;
+      const simId = location ? location.replace(/\/+$/, '').split('/').pop() : null;
       return { simId, location, settings };
     }
     throw new Error(`Simulation failed to submit (${res.status}): ${await res.text()}`);
@@ -704,6 +709,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.isFetchingData = false;
     this._explorationVersion = 0;
     this._syncedThisSession = false;
+    this._consecutiveSimErrors = 0;
     this._needsStaggerInit = !this.dedupRegistry.cursor.lastUpdated;
 
     this.loadData();
@@ -892,6 +898,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
     }
 
     this.lastError = null;
+    this._consecutiveSimErrors = 0;
     try {
       if (!this.client.cookie) await this.client.authenticate();
     } catch (e) {
@@ -1193,6 +1200,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
   }
 
   async launchSlotSimulation(slotIndex, item) {
+    if (!item || !item.code) return;
     const settings = item.settings || this.getEffectiveSettings();
     const alreadySimulated =
       this.dedupRegistry.hasSimulated(item.code, settings) ||
@@ -1216,11 +1224,14 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.emitStatus();
 
     let submittedToBrain = false;
+    let hadError = false;
     try {
       this.emitLog('info', `[Slot ${slotIndex + 1}] Submitting: ${item.code}`);
       const { simId } = await this.client.postSimulation(item.code, settings);
       if (!simId) throw new Error('No simulation ID returned by Brain API.');
       submittedToBrain = true;
+      this._consecutiveSimErrors = 0;
+      this.lastError = null;
       this.recordSimulated(item.code, settings);
 
       if (this.slots[slotIndex]) {
@@ -1299,17 +1310,24 @@ export class TabletAccountRunner extends TinyEventEmitter {
 
       if (passed) {
         this.emitLog('success', `[Slot ${slotIndex + 1}] PASSED ALL CHECKS! Sharpe: ${resultEntry.sharpe}, Fitness: ${resultEntry.fitness} | ${item.code}`);
-        this.notifier?.sendPassNotification(resultEntry).catch(() => {});
+        this.notifier?.sendPassNotification(resultEntry).catch(() => { });
       } else {
         this.emitLog('info', `[Slot ${slotIndex + 1}] Completed (Sharpe: ${resultEntry.sharpe ?? 'N/A'}, Fitness: ${resultEntry.fitness ?? 'N/A'}) | ${item.code}`);
         if (resultEntry.sharpe != null && resultEntry.sharpe > 1.0) {
-          this.notifier?.sendPromisingNotification(resultEntry).catch(() => {});
+          this.notifier?.sendPromisingNotification(resultEntry).catch(() => { });
         }
       }
       this.emit('alpha-completed', resultEntry);
     } catch (e) {
+      hadError = true;
       if (!submittedToBrain) this.releasePendingClaim(item.code, settings);
+      this._consecutiveSimErrors++;
+      this.lastError = e.message;
       this.emitLog('error', `[Slot ${slotIndex + 1}] Simulation error (${item.code}): ${e.message}`);
+      if (this._consecutiveSimErrors >= 3 && this.status === 'RUNNING') {
+        this.status = 'PAUSED';
+        this.emitLog('warning', `Paused automatically after 3 consecutive errors. Check settings/logs: ${e.message}`);
+      }
     } finally {
       this.slots[slotIndex] = null;
       this.emitStatus();
@@ -1320,7 +1338,13 @@ export class TabletAccountRunner extends TinyEventEmitter {
           this.emitStatus();
         }
       } else if (this.status === 'RUNNING') {
-        this.checkAndFillSlots();
+        if (hadError) {
+          setTimeout(() => {
+            if (this.status === 'RUNNING') this.checkAndFillSlots();
+          }, 3000);
+        } else {
+          this.checkAndFillSlots();
+        }
       }
     }
   }
@@ -1530,11 +1554,7 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
   }
 
   addAccount({ label, email, password, maxConcurrent = 3, enabled = true }) {
-    if (this.accountsConfig.length >= MAX_ACCOUNTS) {
-      throw new Error(MAX_ACCOUNTS === 1
-        ? 'Personal app supports 1 WorldQuant Brain account. Edit or remove your existing account to switch.'
-        : `Maximum of ${MAX_ACCOUNTS} accounts reached.`);
-    }
+    if (this.accountsConfig.length >= MAX_ACCOUNTS) throw new Error(`Maximum of ${MAX_ACCOUNTS} accounts reached.`);
     const cleanEmail = (email || '').trim();
     const cleanPassword = (password || '').trim();
     if (!cleanEmail || !cleanPassword) throw new Error('Email and password are required.');
@@ -1865,7 +1885,7 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       sessionPassed: 0,
       triggeredBy: null
     };
-    if (startAt) this._scheduleTimers.push(setTimeout(() => this.startAll().catch(() => {}), Math.max(startAt - now, 0)));
+    if (startAt) this._scheduleTimers.push(setTimeout(() => this.startAll().catch(() => { }), Math.max(startAt - now, 0)));
     if (stopAt && stopAt > now) {
       this._scheduleTimers.push(setTimeout(() => {
         this.schedule.triggeredBy = 'time';
