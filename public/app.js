@@ -1,0 +1,1092 @@
+const MATRIX_OPS = [
+  { id: 'ts_rank', label: 'ts_rank' },
+  { id: 'ts_zscore', label: 'ts_zscore' },
+  { id: 'ts_delta', label: 'ts_delta' },
+  { id: 'ts_mean', label: 'ts_mean' },
+  { id: 'ts_decay_linear', label: 'ts_decay_linear' },
+  { id: 'ts_av_diff', label: 'ts_av_diff' },
+  { id: 'ts_backfill', label: 'ts_backfill' }
+];
+
+const DEFAULT_CATEGORIES = [
+  { id: 'analyst', name: 'Analyst' },
+  { id: 'fundamental', name: 'Fundamental' },
+  { id: 'model', name: 'Model' },
+  { id: 'sentiment', name: 'Sentiment' },
+  { id: 'news', name: 'News' },
+  { id: 'pv', name: 'Price Volume (pv)' },
+  { id: 'socialmedia', name: 'Social Media' },
+  { id: 'macro', name: 'Macro' },
+  { id: 'option', name: 'Option' },
+  { id: 'earnings', name: 'Earnings' },
+  { id: 'shortinterest', name: 'Short Interest' },
+  { id: 'insiders', name: 'Insiders' },
+  { id: 'institutions', name: 'Institutions' },
+  { id: 'imbalance', name: 'Imbalance' },
+  { id: 'relationship', name: 'Relationship' },
+  { id: 'other', name: 'Other' }
+];
+
+let knownCategories = [...DEFAULT_CATEGORIES];
+
+let currentState = null;
+let allLogs = [];
+let selectedAccountId = null;
+let wsSettingsDirtyAccountId = null;
+
+async function api(url, method = 'GET', body = null) {
+  if (window.__WQ_BRIDGE__) {
+    try {
+      return await window.__WQ_BRIDGE__.request(url, method, body);
+    } catch (err) {
+      if (err.status === 401 && err.payload?.authRequired) {
+        showPinLockModal();
+      }
+      throw err;
+    }
+  }
+
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`HTTP ${res.status} (Server returned non-JSON — if you just updated code, restart the Node server): ${text.slice(0, 120)}`);
+  }
+  if (!res.ok) {
+    if (res.status === 401 && data.authRequired) {
+      showPinLockModal();
+    }
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+    if (btn.dataset.tab === 'history') loadHistory();
+  });
+});
+
+// ── Render Global State ──────────────────────────────────────────────────────
+function renderState(state) {
+  currentState = state;
+
+  const pill = document.getElementById('globalStatusPill');
+  pill.textContent = state.globalStatus;
+  pill.className = `status-pill ${state.globalStatus.toLowerCase()}`;
+
+  const isRunning = state.globalStatus === 'RUNNING';
+  const isPaused = state.globalStatus === 'PAUSED';
+  const hasAccounts = state.enabledAccounts > 0;
+
+  document.getElementById('btnStartAll').disabled = isRunning || isPaused || !hasAccounts;
+  document.getElementById('btnPauseAll').disabled = !isRunning;
+  document.getElementById('btnResumeAll').style.display = isPaused ? 'inline-flex' : 'none';
+  document.getElementById('btnStopAll').disabled = state.globalStatus === 'STOPPED';
+
+  document.getElementById('kpiAccounts').textContent = `${state.runningAccounts} / ${state.totalAccounts}`;
+  document.getElementById('kpiSlots').textContent = `${state.activeSlotsCount} / ${state.maxTotalSlots}`;
+  document.getElementById('kpiQueue').textContent = state.queueLength;
+  document.getElementById('kpiTodaySimulated').textContent = state.todaySimulated ?? 0;
+  document.getElementById('kpiTodaySub').textContent = `Today passed: ${state.todayPassed ?? 0}`;
+  document.getElementById('kpiSimulated').textContent = state.totalSimulated;
+  document.getElementById('kpiPromising').textContent = state.totalPromising;
+  document.getElementById('kpiPassed').textContent = state.totalPassed;
+  document.getElementById('kpiMemory').textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
+  const memSub = document.getElementById('kpiMemorySub');
+  if (memSub) memSub.textContent = state.settings?.sharedMemory ? 'Global shared across IDs' : 'Per-account separate';
+  const memLbl = document.getElementById('memoryCountLabel');
+  if (memLbl) memLbl.textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
+  const lockBtn = document.getElementById('btnLockDashboard');
+  if (lockBtn) lockBtn.classList.toggle('hidden', !state.pinEnabled);
+  const pinLbl = document.getElementById('pinStatusLabel');
+  if (pinLbl) pinLbl.textContent = state.pinEnabled ? '(Active — Protected)' : '(Not set)';
+  document.getElementById('accountCountLabel').textContent = state.totalAccounts;
+  document.getElementById('btnOpenAddAccount').disabled = state.totalAccounts >= state.maxAccounts;
+
+  renderAccounts(state.accounts);
+  renderLiveSlots(state.activeSlots);
+  syncAccountDropdowns(state.accounts);
+  renderScheduleBanner(state.schedule);
+  renderAccountWorkspaceLive(state);
+}
+
+function formatAccountModeBadge(acc) {
+  const eff = acc.effectiveSettings || {};
+  const cats = Array.isArray(eff.categories) && eff.categories.length > 0
+    ? eff.categories.join(', ')
+    : 'All Categories';
+  if (acc.useCustomSettings) {
+    return `<span class="mode-badge custom">Custom: ${escapeHtml(eff.region || 'USA')} • ${escapeHtml(eff.universe || 'TOP3000')} • d${eff.delay ?? 1} • ${escapeHtml(cats)}</span>`;
+  }
+  return `<span class="mode-badge">Global: ${escapeHtml(eff.region || 'USA')} • ${escapeHtml(eff.universe || 'TOP3000')} • d${eff.delay ?? 1}</span>`;
+}
+
+function renderAccounts(accounts) {
+  const grid = document.getElementById('accountsGrid');
+  if (!accounts || accounts.length === 0) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">No accounts added yet. Click <strong>+ Add Account</strong> to add up to 10 WorldQuant Brain accounts.</div>`;
+    return;
+  }
+
+  grid.innerHTML = accounts.map(acc => `
+    <div class="account-card ${acc.enabled ? '' : 'disabled'}">
+      <div class="acc-head">
+        <div>
+          <div class="acc-title acc-clickable" onclick="openAccountWorkspace('${acc.id}')" title="Open ${escapeHtml(acc.label)} Dashboard">${escapeHtml(acc.label)} →</div>
+          <div class="acc-email">${escapeHtml(acc.email)} • ${acc.maxConcurrent} slots • Memory: ${acc.dedupCount || 0}</div>
+        </div>
+        <span class="status-pill ${acc.status.toLowerCase()}">${acc.status}</span>
+      </div>
+      <div>${formatAccountModeBadge(acc)}</div>
+      ${acc.lastError ? `<div class="acc-err">${escapeHtml(acc.lastError)}</div>` : ''}
+      <div class="acc-stats">
+        <div><span class="acc-stat-val">${acc.activeSlotsCount}/${acc.maxConcurrent}</span><span class="acc-stat-lbl">Slots</span></div>
+        <div><span class="acc-stat-val">${acc.queueLength}</span><span class="acc-stat-lbl">Queue</span></div>
+        <div><span class="acc-stat-val">${acc.todaySimulated ?? 0}</span><span class="acc-stat-lbl">Today</span></div>
+        <div><span class="acc-stat-val">${acc.totalSimulated}</span><span class="acc-stat-lbl">Total</span></div>
+        <div><span class="acc-stat-val" style="color:var(--green)">${acc.totalPassed}</span><span class="acc-stat-lbl">Passed</span></div>
+      </div>
+      <div class="acc-actions">
+        <button class="btn btn-primary btn-sm" onclick="openAccountWorkspace('${acc.id}')">📊 Open Dashboard</button>
+        ${acc.status === 'RUNNING'
+          ? `<button class="btn btn-warn btn-sm" onclick="accAction('${acc.id}','pause')">Pause</button>
+             <button class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">Stop</button>`
+          : acc.status === 'PAUSED'
+          ? `<button class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">Resume</button>
+             <button class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">Stop</button>`
+          : `<button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
+        }
+        <button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','test')">Test</button>
+        <button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','sync')">Sync</button>
+        <button class="btn btn-secondary btn-sm" onclick="openEditAccount('${acc.id}')">Edit</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteAccount('${acc.id}')">✕</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderSlotsInto(container, slots, emptyMsg = 'No simulations currently running.') {
+  if (!slots || slots.length === 0) {
+    container.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">${emptyMsg}</div>`;
+    return;
+  }
+  container.innerHTML = slots.map(s => `
+    <div class="slot-card">
+      <div class="slot-top">
+        <strong>${escapeHtml(s.accountLabel)} • Slot ${s.slotIndex + 1}</strong>
+        <span>${s.progress || 0}%</span>
+      </div>
+      <div class="slot-code">${escapeHtml(s.code)}</div>
+      <div class="progress-bar"><div class="progress-fill" style="width:${s.progress || 5}%"></div></div>
+    </div>
+  `).join('');
+}
+
+function renderLiveSlots(slots) {
+  renderSlotsInto(document.getElementById('liveSlotsContainer'), slots);
+}
+
+function syncAccountDropdowns(accounts) {
+  const selects = [
+    { el: document.getElementById('historyAccountFilter'), includeAll: true },
+    { el: document.getElementById('logAccountFilter'), includeAll: true },
+    { el: document.getElementById('manualTargetAccount'), includeAll: true },
+    { el: document.getElementById('explorerAccountSelect'), includeAll: false },
+    { el: document.getElementById('wsAccountSwitcher'), includeAll: false }
+  ];
+  for (const { el, includeAll } of selects) {
+    if (!el) continue;
+    const prev = el.value;
+    const opts = includeAll ? [`<option value="ALL">All Accounts</option>`] : [];
+    for (const a of accounts) {
+      opts.push(`<option value="${a.id}">${escapeHtml(a.label)} (${escapeHtml(a.email)})</option>`);
+    }
+    el.innerHTML = opts.join('');
+    if (el.id === 'wsAccountSwitcher' && selectedAccountId && Array.from(el.options).some(o => o.value === selectedAccountId)) {
+      el.value = selectedAccountId;
+    } else if (prev && Array.from(el.options).some(o => o.value === prev)) {
+      el.value = prev;
+    }
+  }
+}
+
+// ── Account Actions & Modal ──────────────────────────────────────────────────
+window.accAction = async (id, action) => {
+  try {
+    const res = await api(`/api/accounts/${id}/${action}`, 'POST');
+    if (action === 'test' && res.success) {
+      alert(`Login OK! Connected as ${res.user?.id || 'User'}`);
+    } else if (action === 'sync') {
+      alert(`Sync complete!\nFetched from Brain: ${res.totalFetched ?? 0}\nNew added to history: ${res.newAdded ?? 0}\nNew added to memory: ${res.newlyMemorized ?? 0}`);
+      if (selectedAccountId === id) loadWsHistory(id);
+    }
+  } catch (e) {
+    alert(`Action failed: ${e.message}`);
+  }
+};
+
+window.deleteAccount = async (id) => {
+  if (!confirm('Remove this account from local configuration?')) return;
+  try {
+    await api(`/api/accounts/${id}`, 'DELETE');
+  } catch (e) {
+    alert(e.message);
+  }
+};
+
+window.openEditAccount = (id) => {
+  const acc = currentState?.accounts?.find(a => a.id === id);
+  if (!acc) return;
+  document.getElementById('modalTitle').textContent = 'Edit WorldQuant Account';
+  document.getElementById('accEditId').value = acc.id;
+  document.getElementById('accLabel').value = acc.label;
+  document.getElementById('accEmail').value = acc.email;
+  document.getElementById('accPassword').value = '';
+  document.getElementById('accPassword').required = false;
+  document.getElementById('accPassHint').textContent = '(leave blank to keep existing)';
+  document.getElementById('accMaxConcurrent').value = acc.maxConcurrent;
+  document.getElementById('accEnabled').checked = acc.enabled;
+  document.getElementById('accountModal').classList.remove('hidden');
+};
+
+document.getElementById('btnOpenAddAccount').addEventListener('click', () => {
+  document.getElementById('modalTitle').textContent = 'Add WorldQuant Account';
+  document.getElementById('accEditId').value = '';
+  document.getElementById('accLabel').value = '';
+  document.getElementById('accEmail').value = '';
+  document.getElementById('accPassword').value = '';
+  document.getElementById('accPassword').required = true;
+  document.getElementById('accPassHint').textContent = '';
+  document.getElementById('accMaxConcurrent').value = '3';
+  document.getElementById('accEnabled').checked = true;
+  document.getElementById('accountModal').classList.remove('hidden');
+});
+
+document.getElementById('btnCloseModal').addEventListener('click', () => {
+  document.getElementById('accountModal').classList.add('hidden');
+});
+
+document.getElementById('accountForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const editId = document.getElementById('accEditId').value;
+  const payload = {
+    label: document.getElementById('accLabel').value,
+    email: document.getElementById('accEmail').value,
+    maxConcurrent: Number(document.getElementById('accMaxConcurrent').value),
+    enabled: document.getElementById('accEnabled').checked
+  };
+  const pass = document.getElementById('accPassword').value;
+  if (pass) payload.password = pass;
+
+  try {
+    if (editId) await api(`/api/accounts/${editId}`, 'PUT', payload);
+    else await api('/api/accounts', 'POST', payload);
+    document.getElementById('accountModal').classList.add('hidden');
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+// ── Global Controls ──────────────────────────────────────────────────────────
+document.getElementById('btnStartAll').addEventListener('click', async () => {
+  try { await api('/api/start-all', 'POST'); } catch (e) { alert(e.message); }
+});
+document.getElementById('btnPauseAll').addEventListener('click', () => api('/api/pause-all', 'POST'));
+document.getElementById('btnResumeAll').addEventListener('click', () => api('/api/resume-all', 'POST'));
+document.getElementById('btnStopAll').addEventListener('click', () => api('/api/stop-all', 'POST'));
+document.getElementById('btnClearQueues').addEventListener('click', () => api('/api/queue/clear-all', 'POST'));
+document.getElementById('btnSyncAll').addEventListener('click', async () => {
+  const btn = document.getElementById('btnSyncAll');
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Syncing...';
+  try {
+    const res = await api('/api/sync-all', 'POST');
+    const summary = (res.results || []).map(r =>
+      r.success
+        ? `• ${r.label}: ${r.totalFetched ?? 0} Brain alphas (${r.newAdded ?? 0} new history, ${r.newlyMemorized ?? 0} new memory)`
+        : `• ${r.label}: FAILED (${r.error})`
+    ).join('\n');
+    alert(summary ? `Sync All Complete:\n\n${summary}` : 'No enabled accounts to sync.');
+    if (selectedAccountId) loadWsHistory(selectedAccountId);
+  } catch (e) {
+    alert(`Sync All failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+});
+
+// ── History ──────────────────────────────────────────────────────────────────
+async function loadHistory() {
+  const accountId = document.getElementById('historyAccountFilter').value;
+  const filter = document.getElementById('historyStatusFilter').value;
+  const search = document.getElementById('historySearch').value;
+  const rows = await api(`/api/history?accountId=${encodeURIComponent(accountId)}&filter=${encodeURIComponent(filter)}&search=${encodeURIComponent(search)}`);
+  const tbody = document.getElementById('historyTableBody');
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">No simulations match this filter.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(r => {
+    const badge = r.passed
+      ? `<span class="badge-pass">PASSED</span>`
+      : (r.sharpe != null && r.sharpe > 1.0 ? `<span class="badge-promising">PROMISING</span>` : `<span class="badge-fail">DONE</span>`);
+    const tvr = r.turnover != null ? `${(r.turnover * 100).toFixed(1)}%` : '-';
+    const ret = r.returns != null ? `${(r.returns * 100).toFixed(1)}%` : '-';
+    return `<tr>
+      <td>${escapeHtml(r.accountLabel)}</td>
+      <td>${badge}</td>
+      <td>${r.sharpe != null ? Number(r.sharpe).toFixed(2) : '-'}</td>
+      <td>${r.fitness != null ? Number(r.fitness).toFixed(2) : '-'}</td>
+      <td>${tvr}</td>
+      <td>${ret}</td>
+      <td class="mono">${escapeHtml(r.code)}</td>
+      <td>${escapeHtml(r.datasetId || '')} / ${escapeHtml(r.fieldId || '')}</td>
+      <td>${r.dateSimulated ? new Date(r.dateSimulated).toLocaleTimeString() : ''}</td>
+    </tr>`;
+  }).join('');
+}
+
+document.getElementById('btnRefreshHistory').addEventListener('click', loadHistory);
+document.getElementById('historyAccountFilter').addEventListener('change', loadHistory);
+document.getElementById('historyStatusFilter').addEventListener('change', loadHistory);
+document.getElementById('historySearch').addEventListener('input', loadHistory);
+
+// ── Explorer ─────────────────────────────────────────────────────────────────
+document.getElementById('btnLoadCategories').addEventListener('click', async () => {
+  const accId = document.getElementById('explorerAccountSelect').value;
+  try {
+    const cats = await api(`/api/categories?accountId=${encodeURIComponent(accId)}`);
+    const box = document.getElementById('categoriesList');
+    box.innerHTML = cats.map(c => `<div class="list-item" onclick="loadDatasets('${c.id}')"><span>${escapeHtml(c.name || c.id)}</span><span class="muted">→</span></div>`).join('');
+  } catch (e) { alert(e.message); }
+});
+
+window.loadDatasets = async (catId) => {
+  const accId = document.getElementById('explorerAccountSelect').value;
+  const dss = await api(`/api/datasets?category=${encodeURIComponent(catId)}&accountId=${encodeURIComponent(accId)}`);
+  document.getElementById('datasetsList').innerHTML = dss.map(d => `<div class="list-item" onclick="loadFields('${d.id}')"><span>${escapeHtml(d.name || d.id)}</span><span class="muted">${d.fieldCount || ''}</span></div>`).join('');
+};
+
+window.loadFields = async (dsId) => {
+  const accId = document.getElementById('explorerAccountSelect').value;
+  const fields = await api(`/api/fields?dataset=${encodeURIComponent(dsId)}&accountId=${encodeURIComponent(accId)}`);
+  document.getElementById('fieldsList').innerHTML = fields.map(f => `
+    <div class="list-item">
+      <div><strong>${escapeHtml(f.id)}</strong> <span class="muted">(${f.type || 'MATRIX'})</span></div>
+      <button class="btn btn-primary btn-sm" onclick="queueField('${escapeHtml(f.id)}','${f.type || 'MATRIX'}','${escapeHtml(dsId)}')">+ Queue All</button>
+    </div>`).join('');
+};
+
+window.queueField = async (fieldId, fieldType, datasetId) => {
+  const res = await api('/api/queue/add-field', 'POST', { fieldId, fieldType, datasetId, accountId: 'ALL' });
+  alert(`Queued ${res.added} Classic formulas across enabled accounts.`);
+};
+
+document.getElementById('btnManualAddField').addEventListener('click', async () => {
+  const fieldId = document.getElementById('manualFieldId').value.trim();
+  if (!fieldId) return alert('Enter a field ID.');
+  const res = await api('/api/queue/add-field', 'POST', {
+    fieldId,
+    fieldType: document.getElementById('manualFieldType').value,
+    accountId: document.getElementById('manualTargetAccount').value
+  });
+  alert(`Queued ${res.added} Classic formulas.`);
+});
+
+function mergeKnownCategories(list) {
+  const byId = new Map(knownCategories.map(c => [String(c.id).toLowerCase(), c]));
+  for (const item of list) {
+    const id = typeof item === 'string' ? item.trim() : String(item?.id || '').trim();
+    if (!id) continue;
+    const name = typeof item === 'string' ? item.trim() : (item.name || id);
+    const key = id.toLowerCase();
+    if (!byId.has(key)) {
+      byId.set(key, { id, name });
+    } else if (typeof item === 'object' && item.name) {
+      byId.set(key, { id: byId.get(key).id, name: item.name });
+    }
+  }
+  knownCategories = Array.from(byId.values());
+}
+
+function renderCheckboxList(containerId, items, selectedIds = []) {
+  const selectedSet = new Set((selectedIds || []).map(v => String(v).trim().toLowerCase()));
+  document.getElementById(containerId).innerHTML = items.map(item => `
+    <label class="inline-check">
+      <input type="checkbox" value="${escapeHtml(item.id)}" ${selectedSet.has(String(item.id).toLowerCase()) ? 'checked' : ''} /> ${escapeHtml(item.label || item.name || item.id)}
+    </label>
+  `).join('');
+}
+
+function renderCategoryCheckboxes(selectedCategories = [], containerId = 'categoriesCheckboxes') {
+  mergeKnownCategories(selectedCategories);
+  renderCheckboxList(containerId, knownCategories, selectedCategories);
+}
+
+// ── Per-Account Workspace ────────────────────────────────────────────────────
+function syncWsFieldsDisabledState() {
+  const useCustom = document.getElementById('wsUseCustomSettings').checked;
+  document.getElementById('wsSettingsFields').classList.toggle('ws-disabled-fields', !useCustom);
+}
+
+function populateWsSettingsForm(acc, forceSettings = null, forceUseCustom = null) {
+  const s = forceSettings || (acc.useCustomSettings && acc.customSettings ? acc.customSettings : acc.effectiveSettings) || {};
+  const useCustom = forceUseCustom !== null ? forceUseCustom : Boolean(acc.useCustomSettings);
+  const autoPilotVal = typeof s.autoPilot === 'boolean' ? s.autoPilot : Boolean(acc.effectiveAutoPilot);
+
+  document.getElementById('wsSettingsAccountName').textContent = acc.label;
+  document.getElementById('wsUseCustomSettings').checked = useCustom;
+  document.getElementById('wsRegion').value = s.region || 'USA';
+  document.getElementById('wsUniverse').value = s.universe || 'TOP3000';
+  document.getElementById('wsDelay').value = String(s.delay ?? 1);
+  document.getElementById('wsDecay').value = s.decay ?? 0;
+  document.getElementById('wsNeutralization').value = s.neutralization || 'SUBINDUSTRY';
+  document.getElementById('wsTruncation').value = s.truncation ?? 0.08;
+  document.getElementById('wsAutoPilot').checked = autoPilotVal;
+  document.getElementById('wsIncludeInverted').checked = Boolean(s.includeInverted);
+  document.getElementById('wsDays').value = (s.days || []).join(', ');
+  document.getElementById('wsCustomCategories').value = '';
+
+  renderCheckboxList('wsOperatorsCheckboxes', MATRIX_OPS, s.operators || []);
+  renderCategoryCheckboxes(s.categories || [], 'wsCategoriesCheckboxes');
+  syncWsFieldsDisabledState();
+}
+
+async function loadWsHistory(accId) {
+  if (!accId) return;
+  try {
+    const rows = await api(`/api/history?accountId=${encodeURIComponent(accId)}&limit=25`);
+    const body = document.getElementById('wsHistoryBody');
+    if (!rows || rows.length === 0) {
+      body.innerHTML = `<tr><td colspan="7" class="empty-state">No simulations recorded for this account yet.</td></tr>`;
+      return;
+    }
+    body.innerHTML = rows.map(r => {
+      const badge = r.passed
+        ? `<span class="badge-pass">PASSED</span>`
+        : (r.sharpe != null && r.sharpe > 1.0)
+          ? `<span class="badge-promising">PROMISING</span>`
+          : `<span class="badge-fail">DONE</span>`;
+      const tvr = r.turnover != null ? `${(r.turnover * 100).toFixed(1)}%` : '-';
+      return `<tr>
+        <td>${badge}</td>
+        <td>${r.sharpe != null ? Number(r.sharpe).toFixed(2) : '-'}</td>
+        <td>${r.fitness != null ? Number(r.fitness).toFixed(2) : '-'}</td>
+        <td>${tvr}</td>
+        <td class="mono">${escapeHtml(r.code)}</td>
+        <td>${escapeHtml(r.datasetId || '')} / ${escapeHtml(r.fieldId || '')}</td>
+        <td>${r.dateSimulated ? new Date(r.dateSimulated).toLocaleTimeString() : ''}</td>
+      </tr>`;
+    }).join('');
+  } catch {
+    // ignore background refresh error
+  }
+}
+
+function renderAccountWorkspaceLive(state) {
+  if (!selectedAccountId) return;
+  const acc = state.accounts?.find(a => a.id === selectedAccountId);
+  if (!acc) {
+    closeAccountWorkspace();
+    return;
+  }
+
+  document.getElementById('accountsOverview').classList.add('hidden');
+  document.getElementById('accountWorkspace').classList.remove('hidden');
+
+  const pill = document.getElementById('wsStatusPill');
+  pill.textContent = acc.status;
+  pill.className = `status-pill ${acc.status.toLowerCase()}`;
+
+  const modeBadge = document.getElementById('wsModeBadge');
+  modeBadge.textContent = acc.useCustomSettings ? 'Custom Settings Active' : 'Using Global Settings';
+  modeBadge.className = `mode-badge ${acc.useCustomSettings ? 'custom' : ''}`;
+
+  const errEl = document.getElementById('wsErrorBanner');
+  if (acc.lastError) {
+    errEl.textContent = acc.lastError;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.classList.add('hidden');
+  }
+
+  document.getElementById('wsHeaderActions').innerHTML = `
+    ${acc.status === 'RUNNING'
+      ? `<button type="button" class="btn btn-warn btn-sm" onclick="accAction('${acc.id}','pause')">⏸ Pause</button>
+         <button type="button" class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
+      : acc.status === 'PAUSED'
+      ? `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">▶ Resume</button>
+         <button type="button" class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
+      : `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
+    }
+    <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','test')">Test Login</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','sync')">🔄 Sync</button>
+    <button type="button" class="btn btn-danger btn-sm" onclick="clearSingleAccountMemory('${acc.id}')">🗑 Clear Memory</button>
+  `;
+
+  document.getElementById('wsKpiSlots').textContent = `${acc.activeSlotsCount}/${acc.maxConcurrent}`;
+  document.getElementById('wsKpiQueue').textContent = acc.queueLength;
+  document.getElementById('wsKpiTodaySims').textContent = acc.todaySimulated ?? 0;
+  document.getElementById('wsKpiSims').textContent = acc.totalSimulated;
+  document.getElementById('wsKpiPromising').textContent = acc.totalPromising;
+  document.getElementById('wsKpiPassed').textContent = acc.totalPassed;
+  document.getElementById('wsKpiMemory').textContent = acc.dedupCount || 0;
+
+  document.getElementById('wsQueueCountLabel').textContent = acc.queueLength;
+  const qBox = document.getElementById('wsQueuePreview');
+  const preview = acc.queuePreview || [];
+  if (preview.length === 0) {
+    qBox.innerHTML = `<div class="empty-state">Queue is empty. Add custom expressions above or enable Auto-Pilot.</div>`;
+  } else {
+    qBox.innerHTML = preview.map((q, idx) => `
+      <div class="list-item" style="cursor:default;">
+        <span class="mono" style="font-size:12px;">${idx + 1}. ${escapeHtml(q.code)}</span>
+        <span class="muted">${escapeHtml(q.operator || '')}</span>
+      </div>
+    `).join('') + (acc.queueLength > preview.length ? `<div class="muted" style="padding:8px;">...and ${acc.queueLength - preview.length} more queued.</div>` : '');
+  }
+
+  renderSlotsInto(document.getElementById('wsLiveSlots'), (acc.slots || []).filter(Boolean), 'No active slots on this account.');
+
+  if (wsSettingsDirtyAccountId !== acc.id) {
+    populateWsSettingsForm(acc);
+    wsSettingsDirtyAccountId = acc.id;
+  }
+}
+
+window.clearSingleAccountMemory = async (id) => {
+  if (!confirm('Clear alpha memory for ONLY this account? Other accounts are unaffected.')) return;
+  try {
+    await api(`/api/accounts/${id}/memory/clear`, 'POST');
+    alert('This account\'s alpha memory has been cleared.');
+  } catch (e) {
+    alert(e.message);
+  }
+};
+
+window.openAccountWorkspace = (id) => {
+  selectedAccountId = id;
+  wsSettingsDirtyAccountId = null;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'accounts'));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-accounts'));
+  if (currentState) {
+    syncAccountDropdowns(currentState.accounts || []);
+    renderAccountWorkspaceLive(currentState);
+  }
+  loadWsHistory(id);
+};
+
+window.closeAccountWorkspace = () => {
+  selectedAccountId = null;
+  wsSettingsDirtyAccountId = null;
+  document.getElementById('accountWorkspace').classList.add('hidden');
+  document.getElementById('accountsOverview').classList.remove('hidden');
+};
+
+document.getElementById('btnBackToAccounts').addEventListener('click', closeAccountWorkspace);
+document.getElementById('wsAccountSwitcher').addEventListener('change', (e) => {
+  if (e.target.value) openAccountWorkspace(e.target.value);
+});
+document.getElementById('wsUseCustomSettings').addEventListener('change', syncWsFieldsDisabledState);
+
+function markWsCustomActive() {
+  const cb = document.getElementById('wsUseCustomSettings');
+  if (!cb.checked) {
+    cb.checked = true;
+    syncWsFieldsDisabledState();
+  }
+}
+
+document.getElementById('wsSettingsFields').addEventListener('input', markWsCustomActive);
+document.getElementById('wsSettingsFields').addEventListener('change', markWsCustomActive);
+
+document.getElementById('btnWsCopyGlobal').addEventListener('click', () => {
+  const acc = currentState?.accounts?.find(a => a.id === selectedAccountId);
+  if (!acc || !currentState) return;
+  populateWsSettingsForm(acc, { ...currentState.settings, autoPilot: currentState.autoPilot }, true);
+});
+
+document.getElementById('btnWsResetGlobal').addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', { useCustomSettings: false });
+    wsSettingsDirtyAccountId = null;
+    if (res.account) populateWsSettingsForm(res.account);
+    alert('Switched this account back to Global Settings.');
+  } catch (err) {
+    alert(`Failed to switch to Global Settings: ${err.message}`);
+  }
+});
+
+document.getElementById('btnWsSelectAllCategories').addEventListener('click', () => {
+  markWsCustomActive();
+  document.querySelectorAll('#wsCategoriesCheckboxes input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+});
+
+document.getElementById('btnWsClearCategories').addEventListener('click', () => {
+  markWsCustomActive();
+  document.querySelectorAll('#wsCategoriesCheckboxes input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+  document.getElementById('wsCustomCategories').value = '';
+});
+
+document.getElementById('btnWsLoadLiveCategories').addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  const checkedBefore = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
+  try {
+    const cats = await api(`/api/categories?accountId=${encodeURIComponent(selectedAccountId)}`);
+    if (Array.isArray(cats) && cats.length > 0) {
+      knownCategories = cats.map(c => ({ id: c.id, name: c.name || c.id }));
+      renderCategoryCheckboxes(checkedBefore, 'wsCategoriesCheckboxes');
+      alert(`Loaded ${cats.length} live categories from WorldQuant Brain.`);
+    } else {
+      alert('No categories returned by Brain API.');
+    }
+  } catch (e) {
+    alert(`Could not load live categories: ${e.message}`);
+  }
+});
+
+document.getElementById('wsSettingsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!selectedAccountId) return;
+  const days = document.getElementById('wsDays').value.split(',').map(s => Number(s.trim())).filter(n => n > 0 && n < 500);
+  const operators = Array.from(document.querySelectorAll('#wsOperatorsCheckboxes input:checked')).map(i => i.value);
+  const checkedCategories = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
+  const customCategories = document.getElementById('wsCustomCategories').value.split(',').map(s => s.trim()).filter(Boolean);
+  const categories = Array.from(new Set([...checkedCategories, ...customCategories]));
+
+  const payload = {
+    useCustomSettings: document.getElementById('wsUseCustomSettings').checked,
+    autoPilot: document.getElementById('wsAutoPilot').checked,
+    settings: {
+      region: document.getElementById('wsRegion').value,
+      universe: document.getElementById('wsUniverse').value,
+      delay: Number(document.getElementById('wsDelay').value),
+      decay: Number(document.getElementById('wsDecay').value),
+      neutralization: document.getElementById('wsNeutralization').value,
+      truncation: Number(document.getElementById('wsTruncation').value),
+      includeInverted: document.getElementById('wsIncludeInverted').checked,
+      days,
+      operators,
+      categories
+    }
+  };
+
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/settings`, 'PUT', payload);
+    wsSettingsDirtyAccountId = null;
+    if (res.account) populateWsSettingsForm(res.account);
+    alert('Account-specific settings saved and applied!');
+  } catch (err) {
+    alert(`Failed to save account settings: ${err.message}`);
+  }
+});
+
+document.getElementById('btnWsQueueExprs').addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  const text = document.getElementById('wsRawExpressions').value.trim();
+  if (!text) return alert('Enter at least one FASTEXPR formula.');
+  try {
+    const res = await api(`/api/accounts/${selectedAccountId}/queue-expressions`, 'POST', { expressions: text });
+    document.getElementById('wsRawExpressions').value = '';
+    alert(`Queued ${res.added} expression(s) (${res.skipped} skipped as duplicates/in memory).`);
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+document.getElementById('btnWsQueueField').addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  const fieldId = document.getElementById('wsManualFieldId').value.trim();
+  if (!fieldId) return alert('Enter a field ID.');
+  try {
+    const res = await api('/api/queue/add-field', 'POST', {
+      fieldId,
+      fieldType: document.getElementById('wsManualFieldType').value,
+      accountId: selectedAccountId
+    });
+    document.getElementById('wsManualFieldId').value = '';
+    alert(`Queued ${res.added} Classic formulas for this account.`);
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+document.getElementById('btnWsClearQueue').addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  await api(`/api/accounts/${selectedAccountId}/queue-clear`, 'POST', {});
+});
+
+document.getElementById('btnWsRefreshHistory').addEventListener('click', () => loadWsHistory(selectedAccountId));
+
+// ── Settings & Alerts ────────────────────────────────────────────────────────
+function initSettingsUI(state) {
+  renderCheckboxList('operatorsCheckboxes', MATRIX_OPS, state.settings.operators || []);
+
+  renderCategoryCheckboxes(state.settings.categories || []);
+  document.getElementById('setCustomCategories').value = '';
+
+  document.getElementById('setRegion').value = state.settings.region;
+  document.getElementById('setUniverse').value = state.settings.universe;
+  document.getElementById('setDelay').value = String(state.settings.delay);
+  document.getElementById('setDecay').value = state.settings.decay;
+  document.getElementById('setNeutralization').value = state.settings.neutralization;
+  document.getElementById('setTruncation').value = state.settings.truncation;
+  document.getElementById('setAutoPilot').checked = state.autoPilot;
+  document.getElementById('setIncludeInverted').checked = state.settings.includeInverted;
+  document.getElementById('setSharedMemory').checked = state.settings.sharedMemory === true;
+  document.getElementById('setDays').value = (state.settings.days || []).join(', ');
+  document.getElementById('setNtfyTopic').value = state.notifications?.ntfyTopic || '';
+}
+
+document.getElementById('btnSelectAllCategories').addEventListener('click', () => {
+  document.querySelectorAll('#categoriesCheckboxes input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+});
+
+document.getElementById('btnClearCategories').addEventListener('click', () => {
+  document.querySelectorAll('#categoriesCheckboxes input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+  document.getElementById('setCustomCategories').value = '';
+});
+
+document.getElementById('btnLoadLiveCategories').addEventListener('click', async () => {
+  const checkedBefore = Array.from(document.querySelectorAll('#categoriesCheckboxes input:checked')).map(i => i.value);
+  try {
+    const cats = await api('/api/categories');
+    if (Array.isArray(cats) && cats.length > 0) {
+      knownCategories = cats.map(c => ({ id: c.id, name: c.name || c.id }));
+      renderCategoryCheckboxes(checkedBefore);
+      alert(`Loaded ${cats.length} live categories from WorldQuant Brain.`);
+    } else {
+      alert('No categories returned by Brain API.');
+    }
+  } catch (e) {
+    alert(`Could not load live categories: ${e.message}. Make sure at least one account is added and logged in.`);
+  }
+});
+
+document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const days = document.getElementById('setDays').value.split(',').map(s => Number(s.trim())).filter(n => n > 0 && n < 500);
+  const operators = Array.from(document.querySelectorAll('#operatorsCheckboxes input:checked')).map(i => i.value);
+  const checkedCategories = Array.from(document.querySelectorAll('#categoriesCheckboxes input:checked')).map(i => i.value);
+  const customCategories = document.getElementById('setCustomCategories').value
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  const categories = Array.from(new Set([...checkedCategories, ...customCategories]));
+
+  const payload = {
+    autoPilot: document.getElementById('setAutoPilot').checked,
+    settings: {
+      region: document.getElementById('setRegion').value,
+      universe: document.getElementById('setUniverse').value,
+      delay: Number(document.getElementById('setDelay').value),
+      decay: Number(document.getElementById('setDecay').value),
+      neutralization: document.getElementById('setNeutralization').value,
+      truncation: Number(document.getElementById('setTruncation').value),
+      includeInverted: document.getElementById('setIncludeInverted').checked,
+      sharedMemory: document.getElementById('setSharedMemory').checked,
+      days,
+      operators,
+      categories
+    },
+    notifications: {
+      ntfyTopic: document.getElementById('setNtfyTopic').value.trim()
+    }
+  };
+  const tgToken = document.getElementById('setTelegramToken').value.trim();
+  const tgChat = document.getElementById('setTelegramChatId').value.trim();
+  const discord = document.getElementById('setDiscordWebhook').value.trim();
+  if (tgToken) payload.notifications.telegramToken = tgToken;
+  if (tgChat) payload.notifications.telegramChatId = tgChat;
+  if (discord) payload.notifications.discordWebhookUrl = discord;
+
+  try {
+    await api('/api/settings', 'POST', payload);
+    renderCategoryCheckboxes(categories);
+    document.getElementById('setCustomCategories').value = '';
+    alert('Classic settings & notification preferences saved!');
+  } catch (err) {
+    alert(`Failed to save settings: ${err.message}`);
+  }
+});
+
+document.getElementById('btnTestNotification').addEventListener('click', async () => {
+  const res = await api('/api/notifications/test', 'POST', {
+    ntfyTopic: document.getElementById('setNtfyTopic').value.trim()
+  });
+  alert(res.sent ? 'Test alert dispatched!' : (res.reason || 'Not configured.'));
+});
+
+// ── Schedule & Backup ────────────────────────────────────────────────────────
+function renderScheduleBanner(sched) {
+  const el = document.getElementById('scheduleStatusBanner');
+  if (!sched || !sched.active) {
+    el.textContent = sched?.triggeredBy ? `Last schedule stopped by: ${sched.triggeredBy}` : 'No active schedule.';
+    return;
+  }
+  el.textContent = `Active Schedule • Session Sims: ${sched.sessionSimulated}${sched.targetSimulations ? '/' + sched.targetSimulations : ''} • Session Passed: ${sched.sessionPassed}${sched.targetPassed ? '/' + sched.targetPassed : ''}`;
+}
+
+document.getElementById('btnSaveSchedule').addEventListener('click', async () => {
+  await api('/api/schedule', 'POST', {
+    startAt: document.getElementById('schedStartAt').value || null,
+    stopAt: document.getElementById('schedStopAt').value || null,
+    targetSimulations: Number(document.getElementById('schedTargetSim').value || 0),
+    targetPassed: Number(document.getElementById('schedTargetPassed').value || 0)
+  });
+  alert('Schedule armed.');
+});
+document.getElementById('btnCancelSchedule').addEventListener('click', () => api('/api/schedule/cancel', 'POST'));
+
+document.getElementById('importBackupFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const text = await file.text();
+  const res = await api('/api/backup/import', 'POST', JSON.parse(text));
+  alert(`Restored backup for ${res.restoredAccounts} account(s).`);
+});
+
+document.getElementById('btnClearMemory').addEventListener('click', async () => {
+  if (!confirm('Clear all remembered simulated alphas? Previously simulated alphas could run again.')) return;
+  try {
+    await api('/api/memory/clear', 'POST');
+    alert('Alpha memory cleared.');
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+// ── Logs & SSE ───────────────────────────────────────────────────────────────
+function renderLogs() {
+  const filterAcc = document.getElementById('logAccountFilter').value;
+  const box = document.getElementById('logsContainer');
+  const filtered = allLogs.filter(l => filterAcc === 'ALL' || l.accountId === filterAcc);
+  box.innerHTML = filtered.slice(0, 200).map(l => {
+    const t = l.timestamp ? new Date(l.timestamp).toLocaleTimeString() : '';
+    return `<div class="log-line ${l.level || 'info'}">[${t}] [${escapeHtml(l.accountLabel || 'System')}] ${escapeHtml(l.message)}</div>`;
+  }).join('');
+}
+
+document.getElementById('logAccountFilter').addEventListener('change', renderLogs);
+document.getElementById('btnClearLogs').addEventListener('click', () => { allLogs = []; renderLogs(); });
+
+function escapeHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ── PWA Install, Network Info & Dashboard PIN ────────────────────────────────
+let deferredInstallPrompt = null;
+let sseSource = null;
+
+function isStandaloneMode() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function isAppleTouchDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (!isStandaloneMode()) {
+    document.getElementById('btnInstallApp').classList.remove('hidden');
+  }
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  document.getElementById('btnInstallApp').classList.add('hidden');
+});
+
+if (isAppleTouchDevice() && !isStandaloneMode()) {
+  document.getElementById('btnInstallApp').classList.remove('hidden');
+}
+
+document.getElementById('btnInstallApp').addEventListener('click', async () => {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    document.getElementById('btnInstallApp').classList.add('hidden');
+  } else if (isAppleTouchDevice()) {
+    alert('On iPad / iPhone Safari: tap the Share button (↑) and choose "Add to Home Screen" to install as an app.');
+  } else {
+    alert('In Chrome/Edge menu (⋮), choose "Install app" or "Add to Home screen".');
+  }
+});
+
+if ('serviceWorker' in navigator && !window.__WQ_BRIDGE__) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
+async function loadNetworkInfo() {
+  const box = document.getElementById('tabletUrlsBox');
+  if (!box) return;
+  try {
+    const info = await api('/api/network-info');
+    if (info.standaloneTablet) {
+      box.innerHTML = `<span class="muted">✅ Running <strong>Standalone inside Tablet Memory</strong> (IndexedDB + Native HTTP). No laptop or server required!</span>`;
+      return;
+    }
+    if (!info.lanUrls || info.lanUrls.length === 0) {
+      box.innerHTML = `<span class="muted">No LAN IPv4 found. Local URL: <code>http://localhost:${info.port}</code></span>`;
+      return;
+    }
+    box.innerHTML = info.lanUrls.map(url => `
+      <div class="tablet-url-row">
+        <code>${escapeHtml(url)}</code>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('${escapeHtml(url)}')">Copy URL</button>
+      </div>
+    `).join('');
+  } catch {
+    box.innerHTML = `<span class="muted">Could not load LAN URLs.</span>`;
+  }
+}
+
+window.copyText = async (txt) => {
+  try {
+    await navigator.clipboard.writeText(txt);
+    alert(`Copied: ${txt}`);
+  } catch {
+    prompt('Copy this URL for your tablet:', txt);
+  }
+};
+
+function showPinLockModal() {
+  document.getElementById('pinLockModal').classList.remove('hidden');
+  document.getElementById('loginPinInput').focus();
+}
+
+function hidePinLockModal() {
+  document.getElementById('pinLockModal').classList.add('hidden');
+  document.getElementById('pinLoginError').classList.add('hidden');
+  document.getElementById('loginPinInput').value = '';
+}
+
+document.getElementById('btnSavePin').addEventListener('click', async () => {
+  const pin = document.getElementById('setDashboardPin').value.trim();
+  if (!pin) return alert('Enter a PIN/password first (or click Remove PIN).');
+  try {
+    await api('/api/auth/pin', 'POST', { pin });
+    document.getElementById('setDashboardPin').value = '';
+    alert('Dashboard PIN saved! Tablet/browser sessions will now require this PIN.');
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+document.getElementById('btnClearPin').addEventListener('click', async () => {
+  if (!confirm('Remove Dashboard PIN protection?')) return;
+  try {
+    await api('/api/auth/pin', 'POST', { pin: '' });
+    document.getElementById('setDashboardPin').value = '';
+    alert('Dashboard PIN removed.');
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+document.getElementById('btnLockDashboard').addEventListener('click', async () => {
+  await api('/api/auth/logout', 'POST');
+  if (sseSource) { sseSource.close(); sseSource = null; }
+  showPinLockModal();
+});
+
+document.getElementById('pinLoginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pin = document.getElementById('loginPinInput').value;
+  const errEl = document.getElementById('pinLoginError');
+  try {
+    await api('/api/auth/login', 'POST', { pin });
+    hidePinLockModal();
+    await startDashboard();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+});
+
+async function startDashboard() {
+  const [status, logs] = await Promise.all([api('/api/status'), api('/api/logs')]);
+  allLogs = logs;
+  renderState(status);
+  initSettingsUI(status);
+  renderLogs();
+  loadNetworkInfo();
+
+  if (sseSource) sseSource.close();
+  if (window.__WQ_BRIDGE__) {
+    sseSource = window.__WQ_BRIDGE__.subscribe(
+      (snapshot) => renderState(snapshot),
+      (entry) => {
+        allLogs.unshift(entry);
+        if (allLogs.length > 400) allLogs.pop();
+        renderLogs();
+      }
+    );
+  } else {
+    sseSource = new EventSource('/api/events');
+    sseSource.addEventListener('status', (e) => renderState(JSON.parse(e.data)));
+    sseSource.addEventListener('log', (e) => {
+      allLogs.unshift(JSON.parse(e.data));
+      if (allLogs.length > 400) allLogs.pop();
+      renderLogs();
+    });
+  }
+}
+
+function wireTabletDownloads() {
+  if (!window.__WQ_BRIDGE__) return;
+  const triggerBlobDownload = async (kind) => {
+    const { filename, mime, content } = await window.__WQ_BRIDGE__.getDownloadPayload(kind);
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  document.querySelector('a[href="/api/backup/export"]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    triggerBlobDownload('backup').catch(err => alert(err.message));
+  });
+  document.querySelector('a[href="/api/reports/promising"]')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    triggerBlobDownload('promising').catch(err => alert(err.message));
+  });
+}
+
+// ── Bootstrap ────────────────────────────────────────────────────────────────
+(async function init() {
+  wireTabletDownloads();
+  const auth = await api('/api/auth/status');
+  if (auth.locked) {
+    showPinLockModal();
+    return;
+  }
+  await startDashboard();
+})();
+

@@ -1,0 +1,16 @@
+{
+  "appId": "com.wqmulti.agent",
+  "appName": "WQ Agent",
+  "webDir": "www",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "CapacitorCookies": {
+      "enabled": false
+    }
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

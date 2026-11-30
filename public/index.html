@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f19" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="WQ Agent" />
+  <title>WQ Brain Multi-Account Local Agent</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon-192.png" type="image/png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">WQ</div>
+      <div>
+        <h1>WorldQuant Brain Multi-Account Agent</h1>
+        <span class="subtitle">Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)</span>
+      </div>
+    </div>
+    <div class="global-controls">
+      <span id="globalStatusPill" class="status-pill stopped">STOPPED</span>
+      <button id="btnStartAll" class="btn btn-primary">▶ Start All</button>
+      <button id="btnPauseAll" class="btn btn-warn" disabled>⏸ Pause All</button>
+      <button id="btnResumeAll" class="btn btn-primary" style="display:none;">▶ Resume All</button>
+      <button id="btnStopAll" class="btn btn-danger" disabled>⏹ Stop All</button>
+      <button id="btnSyncAll" class="btn btn-secondary">🔄 Sync All</button>
+      <button id="btnInstallApp" class="btn btn-secondary hidden">📲 Install App</button>
+      <button id="btnLockDashboard" class="btn btn-secondary hidden">🔒 Lock</button>
+    </div>
+  </header>
+
+  <section class="kpi-grid">
+    <div class="kpi-card">
+      <span class="kpi-label">Accounts Active</span>
+      <strong id="kpiAccounts" class="kpi-val">0 / 0</strong>
+      <span class="kpi-sub">Max 10 local accounts</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Live Sim Slots</span>
+      <strong id="kpiSlots" class="kpi-val">0 / 0</strong>
+      <span class="kpi-sub">3 simultaneous per account</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Total Queued</span>
+      <strong id="kpiQueue" class="kpi-val">0</strong>
+      <span class="kpi-sub">Classic time-series sweeps</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Today's Sims</span>
+      <strong id="kpiTodaySimulated" class="kpi-val">0</strong>
+      <span id="kpiTodaySub" class="kpi-sub">Today passed: 0</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Total Simulated</span>
+      <strong id="kpiSimulated" class="kpi-val">0</strong>
+      <span class="kpi-sub">All-time across accounts</span>
+    </div>
+    <div class="kpi-card accent-amber">
+      <span class="kpi-label">Promising (Sharpe &gt; 1.0)</span>
+      <strong id="kpiPromising" class="kpi-val">0</strong>
+      <span class="kpi-sub">Strong candidates</span>
+    </div>
+    <div class="kpi-card accent-green">
+      <span class="kpi-label">Passed All Checks</span>
+      <strong id="kpiPassed" class="kpi-val">0</strong>
+      <span class="kpi-sub">Submittable alphas</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Alpha Memory</span>
+      <strong id="kpiMemory" class="kpi-val">0</strong>
+      <span id="kpiMemorySub" class="kpi-sub">Per-account separate</span>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="accounts">Accounts &amp; Live Slots</button>
+    <button class="tab-btn" data-tab="history">History &amp; Passed</button>
+    <button class="tab-btn" data-tab="explorer">Data Explorer</button>
+    <button class="tab-btn" data-tab="settings">Classic Settings &amp; Alerts</button>
+    <button class="tab-btn" data-tab="schedule">Schedule &amp; Backup</button>
+    <button class="tab-btn" data-tab="logs">Live Logs</button>
+  </nav>
+
+  <main class="content">
+    <!-- TAB 1: ACCOUNTS & LIVE SLOTS -->
+    <section id="tab-accounts" class="tab-panel active">
+      <div id="accountsOverview">
+        <div class="panel-header">
+          <div>
+            <h2>Configured Accounts (<span id="accountCountLabel">0</span>/10)</h2>
+            <p class="muted">Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.</p>
+          </div>
+          <div class="panel-actions">
+            <button id="btnClearQueues" class="btn btn-secondary">🧹 Clear All Queues</button>
+            <button id="btnOpenAddAccount" class="btn btn-primary">+ Add Account</button>
+          </div>
+        </div>
+
+        <div id="accountsGrid" class="accounts-grid"></div>
+
+        <div class="section-divider"></div>
+        <div class="panel-header">
+          <h2>Simultaneous Active Simulation Slots</h2>
+        </div>
+        <div id="liveSlotsContainer" class="slots-grid">
+          <div class="empty-state">No simulations currently running.</div>
+        </div>
+      </div>
+
+      <!-- PER-ACCOUNT DEDICATED WORKSPACE -->
+      <div id="accountWorkspace" class="hidden">
+        <div class="panel-header ws-topbar">
+          <div class="panel-actions">
+            <button type="button" id="btnBackToAccounts" class="btn btn-secondary">← All Accounts</button>
+            <select id="wsAccountSwitcher" style="min-width: 220px;"></select>
+            <span id="wsStatusPill" class="status-pill stopped">STOPPED</span>
+            <span id="wsModeBadge" class="mode-badge">Global Settings</span>
+          </div>
+          <div id="wsHeaderActions" class="panel-actions"></div>
+        </div>
+
+        <div id="wsErrorBanner" class="acc-err hidden" style="margin-bottom: 12px;"></div>
+
+        <div class="ws-kpi-strip">
+          <div class="ws-kpi"><span class="acc-stat-lbl">Slots</span><strong id="wsKpiSlots">0/3</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Queue</span><strong id="wsKpiQueue">0</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Today Sims</span><strong id="wsKpiTodaySims">0</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Total Sims</span><strong id="wsKpiSims">0</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Promising</span><strong id="wsKpiPromising" style="color:var(--amber)">0</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Passed</span><strong id="wsKpiPassed" style="color:var(--green)">0</strong></div>
+          <div class="ws-kpi"><span class="acc-stat-lbl">Account Memory</span><strong id="wsKpiMemory">0</strong></div>
+        </div>
+
+        <div class="ws-grid">
+          <!-- Per-Account Settings -->
+          <form id="wsSettingsForm" class="card">
+            <div class="panel-header" style="margin-bottom: 10px;">
+              <h2 style="margin:0;">Account Settings (<span id="wsSettingsAccountName">Account</span>)</h2>
+              <div class="panel-actions">
+                <button type="button" id="btnWsCopyGlobal" class="btn btn-secondary btn-sm">Copy Global</button>
+                <button type="button" id="btnWsResetGlobal" class="btn btn-secondary btn-sm">Use Global</button>
+              </div>
+            </div>
+            <div class="form-row checkboxes">
+              <label class="inline-check"><input type="checkbox" id="wsUseCustomSettings" /> Enable Custom Settings for this account (override Global)</label>
+            </div>
+            <div id="wsSettingsFields">
+              <div class="form-row">
+                <label>Region
+                  <select id="wsRegion">
+                    <option value="USA">USA</option>
+                    <option value="EUR">EUR</option>
+                    <option value="ASI">ASI</option>
+                    <option value="CHN">CHN</option>
+                    <option value="GLB">GLB</option>
+                  </select>
+                </label>
+                <label>Universe
+                  <select id="wsUniverse">
+                    <option value="TOP3000">TOP3000</option>
+                    <option value="TOP1000">TOP1000</option>
+                    <option value="TOP500">TOP500</option>
+                    <option value="TOP200">TOP200</option>
+                    <option value="ILLIQUID_MINVOL1M">ILLIQUID_MINVOL1M</option>
+                  </select>
+                </label>
+                <label>Delay
+                  <select id="wsDelay">
+                    <option value="1">1</option>
+                    <option value="0">0</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row">
+                <label>Decay
+                  <input type="number" id="wsDecay" min="0" max="50" step="1" value="0" />
+                </label>
+                <label>Neutralization
+                  <select id="wsNeutralization">
+                    <option value="SUBINDUSTRY">SUBINDUSTRY</option>
+                    <option value="INDUSTRY">INDUSTRY</option>
+                    <option value="SECTOR">SECTOR</option>
+                    <option value="MARKET">MARKET</option>
+                    <option value="NONE">NONE</option>
+                  </select>
+                </label>
+                <label>Truncation
+                  <input type="number" id="wsTruncation" min="0.01" max="0.5" step="0.01" value="0.08" />
+                </label>
+              </div>
+              <div class="form-row checkboxes">
+                <label class="inline-check"><input type="checkbox" id="wsAutoPilot" checked /> Auto-Pilot Dataset Exploration</label>
+                <label class="inline-check"><input type="checkbox" id="wsIncludeInverted" /> Also generate Inverted (-1 * expr)</label>
+              </div>
+              <div class="form-row">
+                <label>Lookback Days (comma-separated, &lt; 500)
+                  <input type="text" id="wsDays" value="30, 60, 100, 120, 150, 200, 250" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>Classic Matrix Operators</label>
+                <div id="wsOperatorsCheckboxes" class="ops-grid"></div>
+              </div>
+              <div class="form-row">
+                <div>
+                  <div class="cat-header">
+                    <label style="margin:0;">Data Categories / Fields <span class="muted">(none checked = scan all)</span></label>
+                    <div class="panel-actions">
+                      <button type="button" id="btnWsLoadLiveCategories" class="btn btn-secondary btn-sm">🔄 Load from Brain</button>
+                      <button type="button" id="btnWsSelectAllCategories" class="btn btn-secondary btn-sm">Select All</button>
+                      <button type="button" id="btnWsClearCategories" class="btn btn-secondary btn-sm">Scan All</button>
+                    </div>
+                  </div>
+                  <div id="wsCategoriesCheckboxes" class="ops-grid"></div>
+                  <input type="text" id="wsCustomCategories" style="margin-top:8px;" placeholder="Optional extra category IDs (comma-separated)" />
+                </div>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Account Settings</button>
+          </form>
+
+          <!-- Per-Account Expressions & Queue -->
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card">
+              <h2>Expressions to Run on This Account</h2>
+              <p class="muted" style="margin-bottom:8px;">Paste custom FASTEXPR formulas (one per line) to run specifically on this account using its settings &amp; Alpha Memory.</p>
+              <textarea id="wsRawExpressions" rows="5" placeholder="e.g.&#10;ts_rank(close, 30)&#10;ts_zscore(fnd6_ebitda / assets, 120)"></textarea>
+              <div class="panel-actions" style="margin-top:10px;">
+                <button type="button" id="btnWsQueueExprs" class="btn btn-primary">▶ Queue Expressions</button>
+              </div>
+
+              <div class="section-divider" style="margin:16px 0;"></div>
+              <h3 style="font-size:14px; margin-bottom:8px;">Or Sweep a Single Data Field ID</h3>
+              <div class="filter-bar">
+                <input type="text" id="wsManualFieldId" placeholder="e.g. close, fnd6_assets" style="flex:1;" />
+                <select id="wsManualFieldType">
+                  <option value="MATRIX">MATRIX</option>
+                  <option value="VECTOR">VECTOR</option>
+                </select>
+                <button type="button" id="btnWsQueueField" class="btn btn-secondary">+ Queue Field</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="panel-header" style="margin-bottom:10px;">
+                <h2 style="margin:0;">Account Queue (<span id="wsQueueCountLabel">0</span>)</h2>
+                <button type="button" id="btnWsClearQueue" class="btn btn-secondary btn-sm">🧹 Clear Queue</button>
+              </div>
+              <div id="wsQueuePreview" class="list-box" style="height: 180px;"></div>
+            </div>
+
+            <div class="card">
+              <h2 style="margin-bottom:10px;">Live Slots (This Account)</h2>
+              <div id="wsLiveSlots" class="slots-grid" style="grid-template-columns: 1fr;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-divider"></div>
+        <div class="panel-header">
+          <h2>Recent Simulations (This Account)</h2>
+          <button type="button" id="btnWsRefreshHistory" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Sharpe</th>
+                <th>Fitness</th>
+                <th>Turnover</th>
+                <th>Formula</th>
+                <th>Dataset / Field</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="wsHistoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: HISTORY & PASSED -->
+    <section id="tab-history" class="tab-panel">
+      <div class="panel-header">
+        <h2>Simulation History &amp; Passed Alphas</h2>
+        <div class="filter-bar">
+          <select id="historyAccountFilter">
+            <option value="ALL">All Accounts</option>
+          </select>
+          <select id="historyStatusFilter">
+            <option value="ALL">All Results</option>
+            <option value="PASSED">Passed Only</option>
+            <option value="PROMISING">Promising (Sharpe &gt; 1.0)</option>
+          </select>
+          <input type="text" id="historySearch" placeholder="Search formula, field, dataset..." />
+          <button id="btnRefreshHistory" class="btn btn-secondary">Refresh</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Status</th>
+              <th>Sharpe</th>
+              <th>Fitness</th>
+              <th>Turnover</th>
+              <th>Returns</th>
+              <th>Formula</th>
+              <th>Dataset / Field</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="historyTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: DATA EXPLORER -->
+    <section id="tab-explorer" class="tab-panel">
+      <div class="panel-header">
+        <h2>Brain Data Explorer &amp; Manual Queue</h2>
+        <div class="filter-bar">
+          <select id="explorerAccountSelect"></select>
+          <button id="btnLoadCategories" class="btn btn-primary">Load Categories</button>
+        </div>
+      </div>
+      <div class="explorer-grid">
+        <div class="explorer-col">
+          <h3>1. Categories</h3>
+          <div id="categoriesList" class="list-box"><div class="empty-state">Click "Load Categories"</div></div>
+        </div>
+        <div class="explorer-col">
+          <h3>2. Datasets</h3>
+          <div id="datasetsList" class="list-box"><div class="empty-state">Select a category</div></div>
+        </div>
+        <div class="explorer-col">
+          <h3>3. Data Fields</h3>
+          <div id="fieldsList" class="list-box"><div class="empty-state">Select a dataset</div></div>
+        </div>
+      </div>
+      <div class="manual-queue-box">
+        <h3>Quick Add Field ID to Classic Queue</h3>
+        <div class="filter-bar">
+          <input type="text" id="manualFieldId" placeholder="e.g. close, volume, fnd6_assets" />
+          <select id="manualFieldType">
+            <option value="MATRIX">MATRIX</option>
+            <option value="VECTOR">VECTOR</option>
+          </select>
+          <select id="manualTargetAccount">
+            <option value="ALL">All Enabled Accounts</option>
+          </select>
+          <button id="btnManualAddField" class="btn btn-primary">Queue Field</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CLASSIC SETTINGS & ALERTS -->
+    <section id="tab-settings" class="tab-panel">
+      <form id="settingsForm" class="settings-grid">
+        <div class="card">
+          <h2>Classic Simulation Parameters</h2>
+          <div class="form-row">
+            <label>Region
+              <select id="setRegion">
+                <option value="USA">USA</option>
+                <option value="EUR">EUR</option>
+                <option value="ASI">ASI</option>
+                <option value="CHN">CHN</option>
+                <option value="GLB">GLB</option>
+              </select>
+            </label>
+            <label>Universe
+              <select id="setUniverse">
+                <option value="TOP3000">TOP3000</option>
+                <option value="TOP1000">TOP1000</option>
+                <option value="TOP500">TOP500</option>
+                <option value="TOP200">TOP200</option>
+                <option value="ILLIQUID_MINVOL1M">ILLIQUID_MINVOL1M</option>
+              </select>
+            </label>
+            <label>Delay
+              <select id="setDelay">
+                <option value="1">1</option>
+                <option value="0">0</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Decay
+              <input type="number" id="setDecay" min="0" max="50" step="1" value="0" />
+            </label>
+            <label>Neutralization
+              <select id="setNeutralization">
+                <option value="SUBINDUSTRY">SUBINDUSTRY</option>
+                <option value="INDUSTRY">INDUSTRY</option>
+                <option value="SECTOR">SECTOR</option>
+                <option value="MARKET">MARKET</option>
+                <option value="NONE">NONE</option>
+              </select>
+            </label>
+            <label>Truncation
+              <input type="number" id="setTruncation" min="0.01" max="0.5" step="0.01" value="0.08" />
+            </label>
+          </div>
+          <div class="form-row checkboxes">
+            <label class="inline-check"><input type="checkbox" id="setAutoPilot" checked /> Auto-Pilot Dataset Exploration</label>
+            <label class="inline-check"><input type="checkbox" id="setIncludeInverted" /> Also generate Inverted (-1 * expr)</label>
+            <label class="inline-check"><input type="checkbox" id="setSharedMemory" /> Share Alpha Memory across all accounts (OFF = each ID keeps separate memory)</label>
+          </div>
+          <div class="form-row">
+            <label>Lookback Days (comma-separated, &lt; 500)
+              <input type="text" id="setDays" value="30, 60, 100, 120, 150, 200, 250" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Classic Matrix Operators</label>
+            <div id="operatorsCheckboxes" class="ops-grid"></div>
+          </div>
+          <div class="form-row">
+            <div>
+              <div class="cat-header">
+                <label style="margin:0;">Data Categories / Fields <span class="muted">(none checked = scan all)</span></label>
+                <div class="panel-actions">
+                  <button type="button" id="btnLoadLiveCategories" class="btn btn-secondary btn-sm">🔄 Load from Brain</button>
+                  <button type="button" id="btnSelectAllCategories" class="btn btn-secondary btn-sm">Select All</button>
+                  <button type="button" id="btnClearCategories" class="btn btn-secondary btn-sm">Scan All (Clear)</button>
+                </div>
+              </div>
+              <div id="categoriesCheckboxes" class="ops-grid"></div>
+              <input type="text" id="setCustomCategories" style="margin-top:8px;" placeholder="Optional extra category IDs (comma-separated, e.g. analyst, sentiment)" />
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Classic Settings</button>
+        </div>
+
+        <div class="card">
+          <h2>Smartphone Push Alerts (Optional)</h2>
+          <p class="muted">Zero hardcoded tokens. Saved locally in <code>data/config.json</code>.</p>
+          <div class="form-row">
+            <label>ntfy.sh Topic
+              <input type="text" id="setNtfyTopic" placeholder="e.g. wq-alerts-myname" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Telegram Bot Token
+              <input type="password" id="setTelegramToken" placeholder="Optional" />
+            </label>
+            <label>Telegram Chat ID
+              <input type="text" id="setTelegramChatId" placeholder="Optional" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Discord Webhook URL
+              <input type="password" id="setDiscordWebhook" placeholder="Optional" />
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button type="button" id="btnTestNotification" class="btn btn-secondary">🔔 Send Test Alert</button>
+          </div>
+
+          <div class="section-divider" style="margin:18px 0;"></div>
+          <h2>📱 Tablet App &amp; Security (PWA)</h2>
+          <p class="muted">Open one of these URLs on your tablet (same Wi-Fi or Tailscale), then tap <strong>Install App</strong> / <strong>Add to Home Screen</strong>.</p>
+          <div id="tabletUrlsBox" class="tablet-urls-box"><span class="muted">Loading network URLs...</span></div>
+          <div class="form-row" style="margin-top:12px;">
+            <label>Dashboard PIN / Password <span id="pinStatusLabel" class="muted">(Not set)</span>
+              <input type="password" id="setDashboardPin" placeholder="Enter PIN to protect tablet/Wi-Fi access" />
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button type="button" id="btnSavePin" class="btn btn-primary btn-sm">Save PIN</button>
+            <button type="button" id="btnClearPin" class="btn btn-secondary btn-sm">Remove PIN</button>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <!-- TAB 5: SCHEDULE & BACKUP -->
+    <section id="tab-schedule" class="tab-panel">
+      <div class="settings-grid">
+        <div class="card">
+          <h2>Schedule &amp; Target Auto-Stop</h2>
+          <div id="scheduleStatusBanner" class="muted">No active schedule.</div>
+          <div class="form-row">
+            <label>Auto-Start Time
+              <input type="datetime-local" id="schedStartAt" />
+            </label>
+            <label>Auto-Stop Time
+              <input type="datetime-local" id="schedStopAt" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Stop After Total Simulations (0 = unlimited)
+              <input type="number" id="schedTargetSim" min="0" value="0" />
+            </label>
+            <label>Stop After Passed Alphas (0 = unlimited)
+              <input type="number" id="schedTargetPassed" min="0" value="0" />
+            </label>
+          </div>
+          <div class="panel-actions">
+            <button id="btnSaveSchedule" class="btn btn-primary">Arm Schedule</button>
+            <button id="btnCancelSchedule" class="btn btn-danger">Cancel Schedule</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Local Backup &amp; Reports</h2>
+          <p class="muted">Export or restore all account histories and deduplication registries.</p>
+          <p class="muted" style="margin-top: 6px;">Memorized Alphas (Never Re-run): <strong id="memoryCountLabel">0</strong></p>
+          <div class="panel-actions" style="margin-top: 12px; flex-wrap: wrap;">
+            <a href="/api/backup/export" class="btn btn-primary">⬇ Export JSON Backup</a>
+            <a href="/api/reports/promising" class="btn btn-secondary">📄 Download Promising Report (.md)</a>
+            <label class="btn btn-secondary" style="cursor:pointer;">
+              ⬆ Import JSON Backup
+              <input type="file" id="importBackupFile" accept=".json" style="display:none;" />
+            </label>
+            <button type="button" id="btnClearMemory" class="btn btn-danger">🗑 Reset Alpha Memory</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: LIVE LOGS -->
+    <section id="tab-logs" class="tab-panel">
+      <div class="panel-header">
+        <h2>Live Multi-Account Logs</h2>
+        <div class="filter-bar">
+          <select id="logAccountFilter">
+            <option value="ALL">All Accounts</option>
+          </select>
+          <button id="btnClearLogs" class="btn btn-secondary">Clear View</button>
+        </div>
+      </div>
+      <div id="logsContainer" class="logs-box"></div>
+    </section>
+  </main>
+
+  <!-- ADD / EDIT ACCOUNT MODAL -->
+  <div id="accountModal" class="modal hidden">
+    <div class="modal-card">
+      <h2 id="modalTitle">Add WorldQuant Account</h2>
+      <form id="accountForm">
+        <input type="hidden" id="accEditId" />
+        <label>Account Label / Nickname
+          <input type="text" id="accLabel" placeholder="e.g. Account 1" required />
+        </label>
+        <label>WorldQuant Brain Email
+          <input type="email" id="accEmail" placeholder="name@example.com" required />
+        </label>
+        <label>Password <span id="accPassHint" class="muted"></span>
+          <input type="password" id="accPassword" placeholder="Enter password" />
+        </label>
+        <div class="form-row">
+          <label>Concurrent Slots (1–3)
+            <select id="accMaxConcurrent">
+              <option value="3">3 (Max)</option>
+              <option value="2">2</option>
+              <option value="1">1</option>
+            </select>
+          </label>
+          <label class="inline-check" style="margin-top: 22px;">
+            <input type="checkbox" id="accEnabled" checked /> Enabled for Start All
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btnCloseModal" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- PIN LOCK MODAL -->
+  <div id="pinLockModal" class="modal hidden">
+    <div class="modal-card">
+      <h2>🔒 Dashboard Locked</h2>
+      <p class="muted" style="margin-bottom:12px;">Enter your Dashboard PIN / Password to unlock.</p>
+      <form id="pinLoginForm">
+        <label>PIN / Password
+          <input type="password" id="loginPinInput" placeholder="Enter PIN" required />
+        </label>
+        <div id="pinLoginError" class="acc-err hidden" style="margin-bottom:10px;"></div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">Unlock Dashboard</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
+

@@ -1,0 +1,14 @@
+{
+  "name": "wq-brain-multi-local",
+  "version": "2.0.0",
+  "description": "Local Multi-Account Simultaneous Alpha Simulation Agent (Classic Time-Series Engine)",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
+

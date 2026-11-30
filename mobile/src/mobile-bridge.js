@@ -1,0 +1,274 @@
+// In-App Bridge connecting public/app.js directly to the Tablet Engine (Zero Server Needed)
+import { TabletStorage } from './storage.js';
+import { TabletMultiAccountManager } from './tablet-engine.js';
+
+export function createTabletBridge(storage = new TabletStorage()) {
+  let manager = null;
+  let unlocked = true;
+  let wakeLock = null;
+  const statusListeners = new Set();
+  const logListeners = new Set();
+
+  async function syncWakeLock(globalStatus) {
+    try {
+      if (globalStatus === 'RUNNING' && !wakeLock && globalThis.navigator?.wakeLock) {
+        wakeLock = await globalThis.navigator.wakeLock.request('screen');
+        wakeLock.addEventListener?.('release', () => { wakeLock = null; });
+      } else if (globalStatus !== 'RUNNING' && wakeLock) {
+        await wakeLock.release();
+        wakeLock = null;
+      }
+    } catch {
+      // wakeLock optional
+    }
+  }
+
+  const readyPromise = (async () => {
+    await storage.init();
+    manager = new TabletMultiAccountManager(storage);
+    unlocked = !manager.hasDashboardPin();
+
+    manager.on('status-update', (snapshot) => {
+      syncWakeLock(snapshot.globalStatus);
+      for (const fn of statusListeners) fn(snapshot);
+    });
+    manager.on('log', (entry) => {
+      for (const fn of logListeners) fn(entry);
+    });
+    return manager;
+  })();
+
+  function makeHttpError(status, payload) {
+    const err = new Error(payload?.error || `HTTP ${status}`);
+    err.status = status;
+    err.payload = payload;
+    return err;
+  }
+
+  async function request(rawUrl, method = 'GET', body = null) {
+    await readyPromise;
+    const urlObj = new URL(rawUrl, 'http://tablet.local');
+    const pathname = urlObj.pathname;
+    const q = Object.fromEntries(urlObj.searchParams.entries());
+    const upperMethod = String(method || 'GET').toUpperCase();
+
+    if (pathname === '/api/auth/status' && upperMethod === 'GET') {
+      const pinEnabled = manager.hasDashboardPin();
+      return { pinEnabled, authenticated: unlocked, locked: pinEnabled && !unlocked };
+    }
+    if (pathname === '/api/auth/login' && upperMethod === 'POST') {
+      if (!manager.verifyDashboardPin(body?.pin)) {
+        throw makeHttpError(401, { success: false, error: 'Incorrect PIN / password.' });
+      }
+      unlocked = true;
+      return { success: true };
+    }
+    if (pathname === '/api/auth/logout' && upperMethod === 'POST') {
+      unlocked = false;
+      return { success: true };
+    }
+
+    if (manager.hasDashboardPin() && !unlocked) {
+      throw makeHttpError(401, { success: false, authRequired: true, error: 'Dashboard PIN required.' });
+    }
+
+    if (pathname === '/api/auth/pin' && upperMethod === 'POST') {
+      const enabled = manager.setDashboardPin(body?.pin);
+      unlocked = true;
+      return { success: true, pinEnabled: enabled };
+    }
+
+    if (pathname === '/api/network-info' && upperMethod === 'GET') {
+      return {
+        standaloneTablet: true,
+        host: 'tablet-local',
+        port: 0,
+        lanUrls: [],
+        pinEnabled: manager.hasDashboardPin()
+      };
+    }
+
+    if (pathname === '/api/status' && upperMethod === 'GET') return manager.getGlobalSnapshot();
+    if (pathname === '/api/logs' && upperMethod === 'GET') return manager.logs.slice(0, 200);
+
+    // Accounts CRUD
+    if (pathname === '/api/accounts' && upperMethod === 'POST') {
+      return { success: true, account: manager.addAccount(body || {}) };
+    }
+
+    let match;
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)$/)) && upperMethod === 'PUT') {
+      return { success: true, account: manager.updateAccount(match[1], body || {}) };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)$/)) && upperMethod === 'DELETE') {
+      manager.deleteAccount(match[1]);
+      return { success: true };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/test$/)) && upperMethod === 'POST') {
+      return await manager.getRunner(match[1]).testAuth();
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/start$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      await r.start();
+      return { success: true, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/pause$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      r.pause();
+      return { success: true, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/resume$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      r.resume();
+      return { success: true, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/stop$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      r.stop({ clearQueue: Boolean(body?.clearQueue), unclaim: true });
+      return { success: true, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/sync$/)) && upperMethod === 'POST') {
+      const res = await manager.getRunner(match[1]).syncAlphasFromBrain();
+      return { success: true, ...res };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/settings$/)) && upperMethod === 'PUT') {
+      return { success: true, account: manager.updateAccountSettings(match[1], body || {}) };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/queue-expressions$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      const raw = body?.expressions;
+      const list = Array.isArray(raw) ? raw : String(raw || '').split(/\r?\n/);
+      const result = r.addRawExpressionsToQueue(list);
+      return { success: true, ...result, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/queue-clear$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      const removed = r.clearQueue(body?.unclaim !== false);
+      return { success: true, removed, account: r.getSnapshot() };
+    }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/memory\/clear$/)) && upperMethod === 'POST') {
+      return { success: true, ...manager.clearAccountMemory(match[1]) };
+    }
+
+    // Global controls
+    if (pathname === '/api/start-all' && upperMethod === 'POST') return { success: true, results: await manager.startAll() };
+    if (pathname === '/api/pause-all' && upperMethod === 'POST') { manager.pauseAll(); return { success: true }; }
+    if (pathname === '/api/resume-all' && upperMethod === 'POST') { manager.resumeAll(); return { success: true }; }
+    if (pathname === '/api/stop-all' && upperMethod === 'POST') {
+      manager.stopAll({ clearQueue: Boolean(body?.clearQueue), unclaim: true });
+      return { success: true };
+    }
+    if (pathname === '/api/queue/clear-all' && upperMethod === 'POST') {
+      return { success: true, removed: manager.clearAllQueues(body?.unclaim !== false) };
+    }
+    if (pathname === '/api/sync-all' && upperMethod === 'POST') {
+      return { success: true, results: await manager.syncAllFromBrain() };
+    }
+
+    // History, Backup & Memory
+    if (pathname === '/api/history' && upperMethod === 'GET') return manager.getCombinedHistory(q);
+    if (pathname === '/api/promising' && upperMethod === 'GET') return manager.getCombinedPromising();
+    if (pathname === '/api/backup/import' && upperMethod === 'POST') {
+      return { success: true, restoredAccounts: manager.importBackup(body) };
+    }
+    if (pathname === '/api/memory/clear' && upperMethod === 'POST') {
+      return { success: true, ...manager.clearAlphaMemory() };
+    }
+
+    // Explorer
+    if (pathname === '/api/categories' && upperMethod === 'GET') {
+      const runner = manager.getAnyConnectedRunner(q.accountId);
+      const cats = await runner.client.getCategories();
+      return Array.isArray(cats) ? cats : (cats.results || []);
+    }
+    if (pathname === '/api/datasets' && upperMethod === 'GET') {
+      const runner = manager.getAnyConnectedRunner(q.accountId);
+      return await runner.client.getDatasets(q.category, runner.getEffectiveSettings());
+    }
+    if (pathname === '/api/fields' && upperMethod === 'GET') {
+      if (!q.dataset) throw makeHttpError(400, { error: 'dataset is required' });
+      const runner = manager.getAnyConnectedRunner(q.accountId);
+      const settings = runner.getEffectiveSettings();
+      return await runner.client.getDataFields(q.dataset, {
+        region: settings.region,
+        universe: settings.universe,
+        delay: settings.delay,
+        order: q.order || '-alphaCount',
+        limit: Number(q.limit || 30)
+      });
+    }
+    if (pathname === '/api/queue/add-field' && upperMethod === 'POST') {
+      const { fieldId, fieldType, datasetId, accountId } = body || {};
+      if (!fieldId) throw makeHttpError(400, { error: 'fieldId is required' });
+      const field = { id: fieldId.trim(), type: fieldType || 'MATRIX', dataset: { id: datasetId || 'custom' } };
+      let totalAdded = 0;
+      if (!accountId || accountId === 'ALL') {
+        for (const r of manager.runners.values()) if (r.enabled) totalAdded += r.addFieldToQueue(field);
+      } else {
+        totalAdded = manager.getRunner(accountId).addFieldToQueue(field);
+      }
+      return { success: true, added: totalAdded };
+    }
+
+    // Settings, Schedule & Notifications
+    if (pathname === '/api/settings' && upperMethod === 'POST') {
+      manager.updateSettings(body || {});
+      return { success: true, settings: manager.settings, notifications: manager.notifier.getConfigSummary() };
+    }
+    if (pathname === '/api/schedule' && upperMethod === 'GET') return { success: true, schedule: manager.schedule };
+    if (pathname === '/api/schedule' && upperMethod === 'POST') {
+      manager.setSchedule(body || {});
+      return { success: true, schedule: manager.schedule };
+    }
+    if (pathname === '/api/schedule/cancel' && upperMethod === 'POST') {
+      manager.cancelSchedule();
+      manager.emit('status-update', manager.getGlobalSnapshot());
+      return { success: true };
+    }
+    if (pathname === '/api/notifications/test' && upperMethod === 'POST') {
+      if (body && Object.keys(body).length > 0) {
+        manager.notifier.reloadConfig(body);
+        manager.saveConfig();
+      }
+      return await manager.notifier.sendTestNotification();
+    }
+
+    throw makeHttpError(404, { error: `Unknown API route: ${upperMethod} ${pathname}` });
+  }
+
+  function subscribe(onStatus, onLog) {
+    if (onStatus) statusListeners.add(onStatus);
+    if (onLog) logListeners.add(onLog);
+    return {
+      close() {
+        if (onStatus) statusListeners.delete(onStatus);
+        if (onLog) logListeners.delete(onLog);
+      }
+    };
+  }
+
+  async function getDownloadPayload(kind) {
+    await readyPromise;
+    if (kind === 'backup') {
+      return {
+        filename: `wq_tablet_backup_${new Date().toISOString().split('T')[0]}.json`,
+        mime: 'application/json',
+        content: JSON.stringify(manager.exportBackup(), null, 2)
+      };
+    }
+    if (kind === 'promising') {
+      return {
+        filename: 'promising_alphas_report.md',
+        mime: 'text/markdown',
+        content: manager.generatePromisingMarkdown()
+      };
+    }
+    throw new Error('Unknown download type');
+  }
+
+  return { readyPromise, request, subscribe, getDownloadPayload };
+}
+
+if (typeof window !== 'undefined') {
+  window.__WQ_BRIDGE__ = createTabletBridge();
+}

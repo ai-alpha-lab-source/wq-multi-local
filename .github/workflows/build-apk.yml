@@ -1,0 +1,49 @@
+name: Build Android Tablet APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install
+
+      - name: Build tablet web bundle
+        working-directory: mobile
+        run: npm run build:www
+
+      - name: Initialize & sync Capacitor Android
+        working-directory: mobile
+        run: npm run setup:android
+
+      - name: Build Debug APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload WQ-Agent-Tablet.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: WQ-Agent-Tablet-APK
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
