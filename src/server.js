@@ -327,6 +327,7 @@ app.get('/api/history', (req, res) => {
   res.json(manager.getCombinedHistory({
     accountId: req.query.accountId,
     filter: req.query.filter,
+    grade: req.query.grade,
     search: req.query.search,
     limit: req.query.limit
   }));

@@ -325,12 +325,14 @@
                   <thead>
                     <tr>
                       <th>Status</th>
+                      <th>Grade</th>
                       <th>Sharpe</th>
                       <th>Fitness</th>
                       <th>Turnover</th>
                       <th>Formula</th>
                       <th>Dataset / Field</th>
                       <th>Time</th>
+                      <th>Check</th>
                     </tr>
                   </thead>
                   <tbody id="wsHistoryBody"></tbody>
@@ -468,16 +470,26 @@
             <option value="PASSED">Passed Only</option>
             <option value="PROMISING">Promising (Sharpe &gt; 1.0)</option>
           </select>
+          <select id="historyGradeFilter">
+            <option value="ALL">All Grades</option>
+            <option value="SPECTACULAR">👑 Spectacular</option>
+            <option value="EXCELLENT">🌟 Excellent</option>
+            <option value="GOOD">✅ Good</option>
+            <option value="AVERAGE">🟡 Average</option>
+            <option value="INFERIOR">⬇ Inferior</option>
+          </select>
           <input type="text" id="historySearch" placeholder="Search formula, field, dataset..." />
           <button id="btnRefreshHistory" class="btn btn-secondary">Refresh</button>
         </div>
       </div>
+      <div id="historyGradeSummary" class="grade-summary-bar hidden"></div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Account</th>
               <th>Status</th>
+              <th>Grade</th>
               <th>Sharpe</th>
               <th>Fitness</th>
               <th>Turnover</th>
@@ -485,6 +497,7 @@
               <th>Formula</th>
               <th>Dataset / Field</th>
               <th>Time</th>
+              <th>Check</th>
             </tr>
           </thead>
           <tbody id="historyTableBody"></tbody>

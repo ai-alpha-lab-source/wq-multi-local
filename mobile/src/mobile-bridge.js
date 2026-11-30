@@ -277,6 +277,10 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
       const r = manager.getRunner(match[1]);
       return { success: true, fields: r.getSimulatedFieldSummary() };
     }
+    if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/alphas\/([^/]+)\/check$/)) && upperMethod === 'POST') {
+      const r = manager.getRunner(match[1]);
+      return { success: true, ...(await r.checkAlphaById(match[2])) };
+    }
 
     // Global controls
     if (pathname === '/api/start-all' && upperMethod === 'POST') {

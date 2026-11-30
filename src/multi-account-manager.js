@@ -515,7 +515,7 @@ export class MultiAccountManager extends EventEmitter {
     };
   }
 
-  getCombinedHistory({ accountId, filter, search, limit = 300 } = {}) {
+  getCombinedHistory({ accountId, filter, grade, search, limit = 300 } = {}) {
     let all = [];
     for (const r of this.runners.values()) {
       if (accountId && accountId !== 'ALL' && r.id !== accountId) continue;
@@ -525,6 +525,10 @@ export class MultiAccountManager extends EventEmitter {
 
     if (filter === 'PASSED') all = all.filter(a => a.passed);
     else if (filter === 'PROMISING') all = all.filter(a => a.sharpe != null && a.sharpe > 1.0);
+    if (grade && grade !== 'ALL') {
+      const targetGrade = String(grade).trim().toUpperCase();
+      all = all.filter(a => String(a.grade || '').trim().toUpperCase() === targetGrade);
+    }
 
     if (search) {
       const q = search.toLowerCase();
@@ -532,6 +536,7 @@ export class MultiAccountManager extends EventEmitter {
         (a.code || '').toLowerCase().includes(q) ||
         (a.fieldId || '').toLowerCase().includes(q) ||
         (a.datasetId || '').toLowerCase().includes(q) ||
+        (a.grade || '').toLowerCase().includes(q) ||
         (a.accountLabel || '').toLowerCase().includes(q)
       );
     }

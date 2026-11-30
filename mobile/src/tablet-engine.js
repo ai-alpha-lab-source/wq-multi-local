@@ -483,9 +483,10 @@ export class TabletNotifier {
   }
 
   async sendPassNotification(alpha) {
+    const gradeTag = alpha.grade ? `[${alpha.grade}] ` : '';
     return this.sendNotification(
-      `PASSED Alpha [${alpha.accountLabel || 'Account'}]`,
-      `Formula: ${alpha.code}\nSharpe: ${alpha.sharpe ?? 'N/A'} | Fitness: ${alpha.fitness ?? 'N/A'}`,
+      `PASSED ${gradeTag}Alpha [${alpha.accountLabel || 'Account'}]`,
+      `Grade: ${alpha.grade || 'Unrated'}\nFormula: ${alpha.code}\nSharpe: ${alpha.sharpe ?? 'N/A'} | Fitness: ${alpha.fitness ?? 'N/A'}`,
       'high'
     );
   }
@@ -1527,22 +1528,37 @@ export class TabletAccountRunner extends TinyEventEmitter {
         throw new Error('Simulation timed out or did not return an alpha ID.');
       }
 
-      const alpha = await this.client.getAlpha(simResult.alpha);
-      const is = alpha.is || {};
+      let alpha = await this.client.getAlpha(simResult.alpha);
+      let is = alpha.is || {};
       let checks = Array.isArray(is.checks) ? is.checks : [];
+      let checkRes = null;
       const basicPassed = checks.length > 0 && checks.every(c => c.result === 'PASS' || c.result === 'PENDING');
       if (basicPassed) {
         try {
-          const checkRes = await this.client.checkAlphaSubmission(alpha.id || simResult.alpha);
+          checkRes = await this.client.checkAlphaSubmission(alpha.id || simResult.alpha);
           const fullChecks = checkRes?.is?.checks || checkRes?.checks;
           if (Array.isArray(fullChecks) && fullChecks.length > 0) {
             checks = fullChecks;
+          }
+          if (!checkRes?.grade && !checkRes?.is?.grade && !alpha.grade) {
+            try {
+              const refreshed = await this.client.getAlpha(alpha.id || simResult.alpha);
+              if (refreshed) {
+                alpha = refreshed;
+                is = alpha.is || is;
+              }
+            } catch { /* ignore grade re-fetch error */ }
           }
         } catch (chkErr) {
           this.emitLog('warning', `[Slot ${slotIndex + 1}] Check-submission skipped (${chkErr.message}); using IS checks.`);
         }
       }
       const passed = checks.length > 0 && checks.every(c => c.result === 'PASS');
+      const rawGrade = checkRes?.grade || checkRes?.is?.grade || alpha.grade || null;
+      const grade = rawGrade ? String(rawGrade).trim().toUpperCase() : null;
+      const classifications = Array.isArray(alpha.classifications)
+        ? alpha.classifications.map(c => (typeof c === 'object' ? (c.name || c.id) : String(c))).filter(Boolean)
+        : [];
 
       const resultEntry = {
         id: alpha.id || simResult.alpha,
@@ -1563,7 +1579,8 @@ export class TabletAccountRunner extends TinyEventEmitter {
         margin: is.margin ?? null,
         checks: checks.map(c => ({ name: c.name, result: c.result, value: c.value, limit: c.limit })),
         passed,
-        grade: alpha.grade || null,
+        grade,
+        classifications,
         dateSimulated: new Date().toISOString()
       };
 
@@ -1585,11 +1602,12 @@ export class TabletAccountRunner extends TinyEventEmitter {
       if (this.history.length > 1500) this.history.pop();
       this.saveData();
 
+      const gradeText = grade ? ` Grade: ${grade} |` : '';
       if (passed) {
-        this.emitLog('success', `[Slot ${slotIndex + 1}] PASSED ALL CHECKS! Sharpe: ${resultEntry.sharpe}, Fitness: ${resultEntry.fitness} | ${item.code}`);
+        this.emitLog('success', `[Slot ${slotIndex + 1}] PASSED ALL CHECKS!${gradeText} Sharpe: ${resultEntry.sharpe}, Fitness: ${resultEntry.fitness} | ${item.code}`);
         this.notifier?.sendPassNotification(resultEntry).catch(() => { });
       } else {
-        this.emitLog('info', `[Slot ${slotIndex + 1}] Completed (Sharpe: ${resultEntry.sharpe ?? 'N/A'}, Fitness: ${resultEntry.fitness ?? 'N/A'}) | ${item.code}`);
+        this.emitLog('info', `[Slot ${slotIndex + 1}] Completed (${grade ? `Grade: ${grade}, ` : ''}Sharpe: ${resultEntry.sharpe ?? 'N/A'}, Fitness: ${resultEntry.fitness ?? 'N/A'}) | ${item.code}`);
         if (resultEntry.sharpe != null && resultEntry.sharpe > 1.0) {
           this.notifier?.sendPromisingNotification(resultEntry).catch(() => { });
         }
@@ -1663,7 +1681,15 @@ export class TabletAccountRunner extends TinyEventEmitter {
       if (this.dedupRegistry.markSimulated(code, settings, true)) newlyMemorized++;
       if (this.isSharedMemory()) this.globalMemory.markSimulated(code, settings, true);
 
-      if (!this.history.some(h => h.id === alpha.id)) {
+      const existing = this.history.find(h => h.id === alpha.id);
+      const rawGrade = alpha.grade ? String(alpha.grade).trim().toUpperCase() : null;
+      const classifications = Array.isArray(alpha.classifications)
+        ? alpha.classifications.map(c => (typeof c === 'object' ? (c.name || c.id) : String(c))).filter(Boolean)
+        : [];
+      if (existing) {
+        if (rawGrade && !existing.grade) existing.grade = rawGrade;
+        if (classifications.length > 0) existing.classifications = classifications;
+      } else {
         const is = alpha.is || {};
         const checks = Array.isArray(is.checks) ? is.checks : [];
         const passed = checks.length > 0 && checks.every(c => c.result === 'PASS' || c.result === 'PENDING');
@@ -1686,7 +1712,8 @@ export class TabletAccountRunner extends TinyEventEmitter {
           margin: is.margin ?? null,
           checks: checks.map(c => ({ name: c.name, result: c.result, value: c.value, limit: c.limit })),
           passed,
-          grade: alpha.grade || null,
+          grade: rawGrade,
+          classifications,
           dateSimulated: alpha.dateCreated || new Date().toISOString()
         };
         this.history.push(entry);
@@ -1706,6 +1733,74 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.emitLog('success', `Synced ${alphas.length} Brain alphas (${synced} new to history, ${newlyMemorized} new memorized).`);
     this.emitStatus();
     return { totalFetched: alphas.length, newAdded: synced, newlyMemorized };
+  }
+
+  async checkAlphaById(alphaId) {
+    if (!alphaId) throw new Error('Alpha ID is required.');
+    if (!this.client.cookie) await this.client.authenticate();
+
+    let checkRes = null;
+    try {
+      checkRes = await this.client.checkAlphaSubmission(alphaId);
+    } catch (err) {
+      // Even if check endpoint errors/times out, still fetch /alphas/{id}
+      this.emitLog('warning', `Check submission warning for ${alphaId}: ${err.message}`);
+    }
+    const alpha = await this.client.getAlpha(alphaId);
+    const is = alpha.is || {};
+    const checks = Array.isArray(checkRes?.is?.checks) && checkRes.is.checks.length > 0
+      ? checkRes.is.checks
+      : (Array.isArray(checkRes?.checks) && checkRes.checks.length > 0
+        ? checkRes.checks
+        : (Array.isArray(is.checks) ? is.checks : []));
+
+    const passed = checks.length > 0 && checks.every(c => c.result === 'PASS');
+    const rawGrade = checkRes?.grade || checkRes?.is?.grade || alpha.grade || null;
+    const grade = rawGrade ? String(rawGrade).trim().toUpperCase() : null;
+    const classifications = Array.isArray(alpha.classifications)
+      ? alpha.classifications.map(c => (typeof c === 'object' ? (c.name || c.id) : String(c))).filter(Boolean)
+      : [];
+
+    const mappedChecks = checks.map(c => ({ name: c.name, result: c.result, value: c.value, limit: c.limit }));
+    const existing = this.history.find(h => h.id === alphaId);
+    if (existing) {
+      const wasPassed = Boolean(existing.passed);
+      existing.passed = passed;
+      existing.grade = grade || existing.grade || null;
+      if (classifications.length > 0) existing.classifications = classifications;
+      if (mappedChecks.length > 0) existing.checks = mappedChecks;
+      if (is.sharpe != null) existing.sharpe = is.sharpe;
+      if (is.fitness != null) existing.fitness = is.fitness;
+      if (is.turnover != null) existing.turnover = is.turnover;
+      if (is.returns != null) existing.returns = is.returns;
+      if (!wasPassed && passed) {
+        this.ensureTodayStats();
+        this.lifetimeStats.totalPassed++;
+        this.dailyStats.passed++;
+      }
+      const prom = this.promisingAlphas.find(p => p.id === alphaId);
+      if (prom) {
+        prom.passed = existing.passed;
+        prom.grade = existing.grade;
+        prom.checks = existing.checks;
+      }
+      this.saveData();
+      this.emitStatus();
+    }
+
+    this.emitLog(passed ? 'success' : 'info', `[Check Submission] ${alphaId}: ${passed ? 'PASSED' : 'CHECK DONE'} • Grade: ${grade || 'Unrated'} (Sharpe: ${is.sharpe ?? 'N/A'})`);
+    return {
+      alphaId,
+      passed,
+      grade,
+      classifications,
+      sharpe: is.sharpe ?? null,
+      fitness: is.fitness ?? null,
+      turnover: is.turnover ?? null,
+      returns: is.returns ?? null,
+      checks: mappedChecks,
+      entry: existing || null
+    };
   }
 }
 
@@ -2176,7 +2271,7 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
     };
   }
 
-  getCombinedHistory({ accountId, filter, search, limit = 300 } = {}) {
+  getCombinedHistory({ accountId, filter, grade, search, limit = 300 } = {}) {
     let all = [];
     for (const r of this.runners.values()) {
       if (accountId && accountId !== 'ALL' && r.id !== accountId) continue;
@@ -2185,12 +2280,17 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
     all.sort((a, b) => new Date(b.dateSimulated || 0) - new Date(a.dateSimulated || 0));
     if (filter === 'PASSED') all = all.filter(a => a.passed);
     else if (filter === 'PROMISING') all = all.filter(a => a.sharpe != null && a.sharpe > 1.0);
+    if (grade && grade !== 'ALL') {
+      const targetGrade = String(grade).trim().toUpperCase();
+      all = all.filter(a => String(a.grade || '').trim().toUpperCase() === targetGrade);
+    }
     if (search) {
       const q = search.toLowerCase();
       all = all.filter(a =>
         (a.code || '').toLowerCase().includes(q) ||
         (a.fieldId || '').toLowerCase().includes(q) ||
         (a.datasetId || '').toLowerCase().includes(q) ||
+        (a.grade || '').toLowerCase().includes(q) ||
         (a.accountLabel || '').toLowerCase().includes(q)
       );
     }

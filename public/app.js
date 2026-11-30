@@ -619,15 +619,90 @@ document.getElementById('btnSyncAll').addEventListener('click', async () => {
   }
 });
 
-// ── History ──────────────────────────────────────────────────────────────────
+// ── History & Alpha Grade Inspection ─────────────────────────────────────────
+function formatAlphaGradeBadge(grade) {
+  if (!grade) return `<span class="muted">-</span>`;
+  const g = String(grade).trim().toUpperCase();
+  const map = {
+    SPECTACULAR: { cls: 'grade-spectacular', icon: '👑' },
+    EXCELLENT: { cls: 'grade-excellent', icon: '🌟' },
+    GOOD: { cls: 'grade-good', icon: '✅' },
+    AVERAGE: { cls: 'grade-average', icon: '🟡' },
+    INFERIOR: { cls: 'grade-inferior', icon: '⬇' }
+  };
+  const cfg = map[g] || { cls: 'grade-average', icon: '🏷' };
+  return `<span class="grade-badge ${cfg.cls}">${cfg.icon} ${escapeHtml(g)}</span>`;
+}
+
+function renderHistoryGradeSummary(rows) {
+  const bar = document.getElementById('historyGradeSummary');
+  if (!bar) return;
+  const counts = { SPECTACULAR: 0, EXCELLENT: 0, GOOD: 0, AVERAGE: 0, INFERIOR: 0, OTHER: 0 };
+  let totalWithGrade = 0;
+  for (const r of rows || []) {
+    if (!r.grade) continue;
+    totalWithGrade++;
+    const g = String(r.grade).trim().toUpperCase();
+    if (counts[g] !== undefined) counts[g]++;
+    else counts.OTHER++;
+  }
+  if (!rows || rows.length === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <span class="grade-badge grade-spectacular">👑 Spectacular: ${counts.SPECTACULAR}</span>
+    <span class="grade-badge grade-excellent">🌟 Excellent: ${counts.EXCELLENT}</span>
+    <span class="grade-badge grade-good">✅ Good: ${counts.GOOD}</span>
+    <span class="grade-badge grade-average">🟡 Average: ${counts.AVERAGE}</span>
+    ${counts.INFERIOR > 0 ? `<span class="grade-badge grade-inferior">⬇ Inferior: ${counts.INFERIOR}</span>` : ''}
+    ${totalWithGrade === 0 ? `<span class="muted" style="align-self:center;">Tap "Check" on any row to fetch Brain Alpha Grade (Average / Good / Excellent / Spectacular)</span>` : ''}
+  `;
+}
+
+window.checkAlphaFromHistory = async (accountId, alphaId, btnEl = null) => {
+  if (!accountId || !alphaId) return alert('Alpha ID not available for submission check.');
+  const prev = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳...'; }
+  try {
+    const res = await api(`/api/accounts/${encodeURIComponent(accountId)}/alphas/${encodeURIComponent(alphaId)}/check`, 'POST');
+    const gradeLabel = res.grade || 'Unrated (Not graded by Brain yet)';
+    const clsText = Array.isArray(res.classifications) && res.classifications.length > 0
+      ? `\nClassifications: ${res.classifications.join(', ')}`
+      : '';
+    const badChecks = (res.checks || []).filter(c => c.result !== 'PASS');
+    const checksText = res.passed
+      ? 'Submission Checks: ALL PASSED ✅'
+      : (badChecks.length > 0
+        ? 'Failed / Pending Checks:\n' + badChecks.map(c => `• ${c.name}: ${c.result}${c.value != null ? ` (${c.value} / limit ${c.limit})` : ''}`).join('\n')
+        : 'Submission Checks: Completed');
+    alert(
+      `Alpha Submission Check (${alphaId})\n` +
+      `Type / Grade: ${gradeLabel}${clsText}\n` +
+      `Sharpe: ${res.sharpe ?? 'N/A'} | Fitness: ${res.fitness ?? 'N/A'} | Turnover: ${res.turnover != null ? (res.turnover * 100).toFixed(1) + '%' : 'N/A'}\n\n` +
+      checksText
+    );
+    if (document.getElementById('tab-history')?.classList.contains('active')) loadHistory();
+    if (selectedAccountId) loadWsHistory(selectedAccountId);
+  } catch (e) {
+    alert(`Check Submission failed: ${e.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = prev || '🔍 Check'; }
+  }
+};
+
 async function loadHistory() {
   const accountId = document.getElementById('historyAccountFilter').value;
   const filter = document.getElementById('historyStatusFilter').value;
+  const grade = document.getElementById('historyGradeFilter')?.value || 'ALL';
   const search = document.getElementById('historySearch').value;
-  const rows = await api(`/api/history?accountId=${encodeURIComponent(accountId)}&filter=${encodeURIComponent(filter)}&search=${encodeURIComponent(search)}`);
+  const rows = await api(`/api/history?accountId=${encodeURIComponent(accountId)}&filter=${encodeURIComponent(filter)}&grade=${encodeURIComponent(grade)}&search=${encodeURIComponent(search)}`);
+  renderHistoryGradeSummary(rows);
   const tbody = document.getElementById('historyTableBody');
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">No simulations match this filter.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-state">No simulations match this filter.</td></tr>`;
     return;
   }
   tbody.innerHTML = rows.map(r => {
@@ -636,9 +711,13 @@ async function loadHistory() {
       : (r.sharpe != null && r.sharpe > 1.0 ? `<span class="badge-promising">PROMISING</span>` : `<span class="badge-fail">DONE</span>`);
     const tvr = r.turnover != null ? `${(r.turnover * 100).toFixed(1)}%` : '-';
     const ret = r.returns != null ? `${(r.returns * 100).toFixed(1)}%` : '-';
+    const checkBtn = r.id
+      ? `<button type="button" class="btn btn-secondary btn-sm" onclick="checkAlphaFromHistory('${escapeHtml(r.accountId || '')}','${escapeHtml(r.id)}',this)">🔍 Check</button>`
+      : '-';
     return `<tr>
       <td>${escapeHtml(r.accountLabel)}</td>
       <td>${badge}</td>
+      <td>${formatAlphaGradeBadge(r.grade)}</td>
       <td>${r.sharpe != null ? Number(r.sharpe).toFixed(2) : '-'}</td>
       <td>${r.fitness != null ? Number(r.fitness).toFixed(2) : '-'}</td>
       <td>${tvr}</td>
@@ -646,6 +725,7 @@ async function loadHistory() {
       <td class="mono">${escapeHtml(r.code)}</td>
       <td>${escapeHtml(r.datasetId || '')} / ${escapeHtml(r.fieldId || '')}</td>
       <td>${r.dateSimulated ? new Date(r.dateSimulated).toLocaleTimeString() : ''}</td>
+      <td>${checkBtn}</td>
     </tr>`;
   }).join('');
 }
@@ -653,6 +733,7 @@ async function loadHistory() {
 document.getElementById('btnRefreshHistory').addEventListener('click', loadHistory);
 document.getElementById('historyAccountFilter').addEventListener('change', loadHistory);
 document.getElementById('historyStatusFilter').addEventListener('change', loadHistory);
+document.getElementById('historyGradeFilter')?.addEventListener('change', loadHistory);
 document.getElementById('historySearch').addEventListener('input', loadHistory);
 
 // ── Explorer ─────────────────────────────────────────────────────────────────
@@ -831,7 +912,7 @@ async function loadWsHistory(accId) {
     const rows = await api(`/api/history?accountId=${encodeURIComponent(accId)}&limit=25`);
     const body = document.getElementById('wsHistoryBody');
     if (!rows || rows.length === 0) {
-      body.innerHTML = `<tr><td colspan="7" class="empty-state">No simulations recorded for this account yet.</td></tr>`;
+      body.innerHTML = `<tr><td colspan="9" class="empty-state">No simulations recorded for this account yet.</td></tr>`;
       return;
     }
     body.innerHTML = rows.map(r => {
@@ -841,14 +922,19 @@ async function loadWsHistory(accId) {
           ? `<span class="badge-promising">PROMISING</span>`
           : `<span class="badge-fail">DONE</span>`;
       const tvr = r.turnover != null ? `${(r.turnover * 100).toFixed(1)}%` : '-';
+      const checkBtn = r.id
+        ? `<button type="button" class="btn btn-secondary btn-sm" onclick="checkAlphaFromHistory('${escapeHtml(r.accountId || accId)}','${escapeHtml(r.id)}',this)">🔍 Check</button>`
+        : '-';
       return `<tr>
         <td>${badge}</td>
+        <td>${formatAlphaGradeBadge(r.grade)}</td>
         <td>${r.sharpe != null ? Number(r.sharpe).toFixed(2) : '-'}</td>
         <td>${r.fitness != null ? Number(r.fitness).toFixed(2) : '-'}</td>
         <td>${tvr}</td>
         <td class="mono">${escapeHtml(r.code)}</td>
         <td>${escapeHtml(r.datasetId || '')} / ${escapeHtml(r.fieldId || '')}</td>
         <td>${r.dateSimulated ? new Date(r.dateSimulated).toLocaleTimeString() : ''}</td>
+        <td>${checkBtn}</td>
       </tr>`;
     }).join('');
   } catch {
