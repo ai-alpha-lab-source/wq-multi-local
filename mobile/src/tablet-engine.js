@@ -251,7 +251,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     }
     const errBody = await res.text();
     const ctx = `${settings.region}/${settings.universe}/d${settings.delay}/k${settings.decay}/${settings.neutralization}/t${settings.truncation}`;
-    throw new Error(`Simulation failed to submit (${res.status}) [${ctx}]: ${errBody}`);
+    throw new Error(`Simulation start failed (${res.status}) [${ctx}]: ${errBody}`);
   }
 
   async pollSimulation(simId) {
@@ -264,6 +264,22 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     const res = await this.request(`/alphas/${alphaId}`);
     if (!res.ok) throw new Error(`Failed to get alpha ${alphaId} (${res.status})`);
     return await res.json();
+  }
+
+  async checkAlphaSubmission(alphaId, maxWaitMs = 45000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      const res = await this.request(`/alphas/${alphaId}/check`);
+      const retryAfter = Number(res.headers.get('retry-after') || 0);
+      if (res.status === 202 || retryAfter > 0) {
+        const waitMs = Math.min(Math.max((retryAfter || 2) * 1000, 1000), 10000);
+        await new Promise(r => setTimeout(r, waitMs));
+        continue;
+      }
+      if (!res.ok) throw new Error(`Check submission failed (${res.status})`);
+      return await res.json();
+    }
+    throw new Error('Check submission timed out');
   }
 
   async getUserAlphas(options = {}) {
@@ -1283,8 +1299,20 @@ export class TabletAccountRunner extends TinyEventEmitter {
 
       const alpha = await this.client.getAlpha(simResult.alpha);
       const is = alpha.is || {};
-      const checks = Array.isArray(is.checks) ? is.checks : [];
-      const passed = checks.length > 0 && checks.every(c => c.result === 'PASS' || c.result === 'PENDING');
+      let checks = Array.isArray(is.checks) ? is.checks : [];
+      const basicPassed = checks.length > 0 && checks.every(c => c.result === 'PASS' || c.result === 'PENDING');
+      if (basicPassed) {
+        try {
+          const checkRes = await this.client.checkAlphaSubmission(alpha.id || simResult.alpha);
+          const fullChecks = checkRes?.is?.checks || checkRes?.checks;
+          if (Array.isArray(fullChecks) && fullChecks.length > 0) {
+            checks = fullChecks;
+          }
+        } catch (chkErr) {
+          this.emitLog('warning', `[Slot ${slotIndex + 1}] Check-submission skipped (${chkErr.message}); using IS checks.`);
+        }
+      }
+      const passed = checks.length > 0 && checks.every(c => c.result === 'PASS');
 
       const resultEntry = {
         id: alpha.id || simResult.alpha,
