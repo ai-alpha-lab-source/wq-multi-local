@@ -15,6 +15,7 @@ if (!fs.existsSync(androidDir)) {
 const variablesPath = path.join(androidDir, 'variables.gradle');
 if (fs.existsSync(variablesPath)) {
   let vars = fs.readFileSync(variablesPath, 'utf-8');
+  vars = vars.replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 23');
   vars = vars.replace(/compileSdkVersion\s*=\s*\d+/, 'compileSdkVersion = 35');
   vars = vars.replace(/targetSdkVersion\s*=\s*\d+/, 'targetSdkVersion = 35');
   fs.writeFileSync(variablesPath, vars);
