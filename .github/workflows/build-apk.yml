@@ -35,7 +35,7 @@ jobs:
         run: |
           npm run build:www
           (cd www && zip -r ../www.zip .)
-          cp www/ota-version.json ota-manifest.json
+          node -e 'const fs=require("fs"),crypto=require("crypto");const m=JSON.parse(fs.readFileSync("www/ota-version.json","utf8"));m.checksum=crypto.createHash("sha256").update(fs.readFileSync("www.zip")).digest("hex");fs.writeFileSync("ota-manifest.json",JSON.stringify(m,null,2));console.log("OTA manifest checksum:",m.checksum);'
 
       - name: Publish OTA Release (ota-latest)
         env:

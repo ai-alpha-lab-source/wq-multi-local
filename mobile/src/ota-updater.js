@@ -81,6 +81,10 @@ export class TabletOtaUpdater {
 
     if (Capacitor?.isNativePlatform?.()) {
       try {
+        this._lastNativeDownloadError = null;
+        CapacitorUpdater.addListener?.('downloadFailed', (info) => {
+          if (info?.error) this._lastNativeDownloadError = String(info.error);
+        });
         await CapacitorUpdater.notifyAppReady();
         const cur = await CapacitorUpdater.current();
         if (cur?.bundle?.version && cur.bundle.version !== 'builtin') {
@@ -105,6 +109,36 @@ export class TabletOtaUpdater {
     return null;
   }
 
+  _normalizeChecksum(value) {
+    const clean = String(value || '').trim().toLowerCase();
+    return /^[0-9a-f]{64}$/.test(clean) ? clean : '';
+  }
+
+  async _computeRemoteSha256(url, headers = {}) {
+    const res = await CapacitorHttp.get({
+      url,
+      headers,
+      responseType: 'arraybuffer'
+    });
+    if (res.status < 200 || res.status >= 300 || !res.data) {
+      throw new Error(`Checksum download failed (HTTP ${res.status})`);
+    }
+    let bytes;
+    if (typeof res.data === 'string') {
+      const bin = atob(res.data);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else if (res.data instanceof ArrayBuffer) {
+      bytes = new Uint8Array(res.data);
+    } else if (ArrayBuffer.isView(res.data)) {
+      bytes = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+    } else {
+      throw new Error('Unsupported binary response while computing OTA checksum');
+    }
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   async _resolveUpdateInfo() {
     const { repo, tag, token, customManifestUrl } = this.config;
 
@@ -114,7 +148,11 @@ export class TabletOtaUpdater {
         throw new Error(`Manifest fetch failed (${res.status})`);
       }
       const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
-      return { version: String(data.version), zipUrl: data.zipUrl };
+      return {
+        version: String(data.version),
+        zipUrl: data.zipUrl,
+        checksum: this._normalizeChecksum(data.checksum)
+      };
     }
 
     if (token) {
@@ -135,6 +173,7 @@ export class TabletOtaUpdater {
       const assets = Array.isArray(release.assets) ? release.assets : [];
 
       let remoteVersion = null;
+      let remoteChecksum = '';
       const manifestAsset = assets.find(a => a.name === 'ota-manifest.json');
       if (manifestAsset) {
         const mRes = await CapacitorHttp.get({
@@ -149,6 +188,7 @@ export class TabletOtaUpdater {
         if (mRes.status >= 200 && mRes.status < 300) {
           const parsed = typeof mRes.data === 'string' ? JSON.parse(mRes.data) : mRes.data;
           remoteVersion = parsed?.version ? String(parsed.version) : null;
+          remoteChecksum = this._normalizeChecksum(parsed?.checksum);
         }
       }
       if (!remoteVersion && release.name) {
@@ -170,7 +210,7 @@ export class TabletOtaUpdater {
         disableRedirects: true
       });
       const signedUrl = this._getHeader(dlRes.headers, 'location') || zipAsset.browser_download_url;
-      return { version: remoteVersion, zipUrl: signedUrl };
+      return { version: remoteVersion, zipUrl: signedUrl, checksum: remoteChecksum };
     }
 
     // Public GitHub Release download (no token needed)
@@ -185,13 +225,15 @@ export class TabletOtaUpdater {
     const manifest = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
     return {
       version: String(manifest.version),
-      zipUrl: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/www.zip`
+      zipUrl: manifest?.zipUrl || `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/www.zip`,
+      checksum: this._normalizeChecksum(manifest?.checksum)
     };
   }
 
   async checkAndApply({ silent = false, forceImmediate = false } = {}) {
     if (this.state.checking || this.state.downloading) return this.getSnapshot();
     this._setState({ checking: true, lastError: null, message: 'Checking for updates...' });
+    this._lastNativeDownloadError = null;
 
     try {
       const info = await this._resolveUpdateInfo();
@@ -242,9 +284,15 @@ export class TabletOtaUpdater {
         message: `Downloading v${info.version}...`
       });
 
+      const checksum = info.checksum || await this._computeRemoteSha256(info.zipUrl);
+      if (!checksum) {
+        throw new Error('OTA bundle checksum unavailable.');
+      }
+
       const bundle = await CapacitorUpdater.download({
         url: info.zipUrl,
-        version: info.version
+        version: info.version,
+        checksum
       });
 
       if (!this.isBusyRunning() || forceImmediate) {
@@ -265,12 +313,15 @@ export class TabletOtaUpdater {
       });
       return this.getSnapshot();
     } catch (e) {
+      const detail = this._lastNativeDownloadError
+        ? `${e.message} (${this._lastNativeDownloadError})`
+        : (e.message || 'Unknown error');
       this._setState({
         checking: false,
         downloading: false,
         lastCheckedAt: new Date().toISOString(),
-        lastError: silent ? null : e.message,
-        message: silent ? `Idle (v${this.currentVersion})` : `Update check failed: ${e.message}`
+        lastError: silent ? null : detail,
+        message: silent ? `Idle (v${this.currentVersion})` : `Update check failed: ${detail}`
       });
       return this.getSnapshot();
     }
