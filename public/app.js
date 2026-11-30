@@ -29,6 +29,60 @@ const DEFAULT_CATEGORIES = [
 
 let knownCategories = [...DEFAULT_CATEGORIES];
 
+const DEFAULT_REGION_META = {
+  USA: { universes: ['TOP3000', 'TOP1000', 'TOP500', 'TOP200', 'ILLIQUID_MINVOL1M'], delays: [1, 0], neutralizations: ['SUBINDUSTRY', 'INDUSTRY', 'SECTOR', 'MARKET', 'NONE'] },
+  EUR: { universes: ['TOP2500', 'TOP1200', 'TOP800', 'TOP400', 'ILLIQUID_MINVOL1M'], delays: [1, 0], neutralizations: ['SUBINDUSTRY', 'INDUSTRY', 'SECTOR', 'MARKET', 'NONE'] },
+  ASI: { universes: ['MINVOL1M', 'ILLIQUID_MINVOL1M'], delays: [1, 0], neutralizations: ['SUBINDUSTRY', 'INDUSTRY', 'SECTOR', 'MARKET', 'NONE'] },
+  CHN: { universes: ['TOP2000U'], delays: [1, 0], neutralizations: ['SUBINDUSTRY', 'INDUSTRY', 'SECTOR', 'MARKET', 'NONE'] },
+  GLB: { universes: ['TOP3000', 'MINVOL1M'], delays: [1, 0], neutralizations: ['SUBINDUSTRY', 'INDUSTRY', 'SECTOR', 'MARKET', 'NONE'] }
+};
+let regionOptionsMeta = { ...DEFAULT_REGION_META };
+let syncedSimOptionsForAccount = null;
+
+function applyRegionUniverseOptions(regionSelectId, universeSelectId, preferredUniverse = null, neutSelectId = null, preferredNeut = null) {
+  const regEl = document.getElementById(regionSelectId);
+  const uniEl = document.getElementById(universeSelectId);
+  if (!regEl || !uniEl) return;
+
+  const regIds = Object.keys(regionOptionsMeta);
+  const currentReg = regEl.value || regIds[0] || 'USA';
+  if (regIds.length > 0) {
+    regEl.innerHTML = regIds.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+    regEl.value = regIds.includes(currentReg) ? currentReg : regIds[0];
+  }
+
+  const meta = regionOptionsMeta[regEl.value] || DEFAULT_REGION_META[regEl.value] || DEFAULT_REGION_META.USA;
+  const universes = (meta.universes && meta.universes.length > 0) ? meta.universes : ['TOP3000'];
+  const currentUni = preferredUniverse || uniEl.value;
+  uniEl.innerHTML = universes.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('');
+  uniEl.value = universes.includes(currentUni) ? currentUni : universes[0];
+
+  if (neutSelectId) {
+    const neutEl = document.getElementById(neutSelectId);
+    const neuts = (meta.neutralizations && meta.neutralizations.length > 0) ? meta.neutralizations : DEFAULT_REGION_META.USA.neutralizations;
+    const curN = preferredNeut || neutEl?.value;
+    if (neutEl) {
+      neutEl.innerHTML = neuts.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+      neutEl.value = neuts.includes(curN) ? curN : neuts[0];
+    }
+  }
+}
+
+async function syncLiveSimulationOptions(accountId) {
+  if (!accountId || syncedSimOptionsForAccount === accountId) return;
+  syncedSimOptionsForAccount = accountId;
+  try {
+    const res = await api(`/api/simulation-options?accountId=${encodeURIComponent(accountId)}`);
+    if (res?.rawAvailable && res.regions && Object.keys(res.regions).length > 0) {
+      regionOptionsMeta = { ...DEFAULT_REGION_META, ...res.regions };
+      applyRegionUniverseOptions('wsRegion', 'wsUniverse', null, 'wsNeutralization', null);
+      applyRegionUniverseOptions('setRegion', 'setUniverse', null, 'setNeutralization', null);
+    }
+  } catch {
+    // fallback silently to DEFAULT_REGION_META
+  }
+}
+
 let currentState = null;
 let allLogs = [];
 let selectedAccountId = null;
@@ -86,8 +140,117 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 });
 
 // ── Render Global State ──────────────────────────────────────────────────────
+function applySingleAccountModeLayout(state) {
+  const isSingle = state.maxAccounts === 1;
+  const setHidden = (id, hide) => document.getElementById(id)?.classList.toggle('hidden', Boolean(hide));
+
+  const titleEl = document.getElementById('appMainTitle');
+  const subEl = document.getElementById('appSubtitle');
+  if (titleEl) titleEl.textContent = isSingle ? 'WQ Personal Alpha Agent' : 'WorldQuant Brain Multi-Account Agent';
+  if (subEl) {
+    subEl.textContent = isSingle
+      ? 'Single-Account Engine • Up to 3 Concurrent Slots'
+      : 'Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)';
+  }
+
+  // Topbar: hide multi-account "Start All / Pause All / Stop All / Sync All" & global pill in 1-account mode
+  setHidden('globalStatusPill', isSingle);
+  setHidden('btnStartAll', isSingle);
+  setHidden('btnPauseAll', isSingle);
+  setHidden('btnResumeAll', isSingle);
+  setHidden('btnStopAll', isSingle);
+  setHidden('btnSyncAll', isSingle);
+
+  // Top KPI cards: hide Accounts Active, Live Sim Slots, Total Queued in 1-account mode
+  setHidden('kpiCardAccounts', isSingle);
+  setHidden('kpiCardSlots', isSingle);
+  setHidden('kpiCardQueue', isSingle);
+
+  // Navigation tabs
+  const accTab = document.querySelector('.tab-btn[data-tab="accounts"]');
+  if (accTab) accTab.textContent = isSingle ? 'Account' : 'Accounts & Live Slots';
+  const setTab = document.querySelector('.tab-btn[data-tab="settings"]');
+  if (setTab) setTab.textContent = isSingle ? 'Alerts & Updates' : 'Classic Settings & Alerts';
+  document.querySelector('.tab-btn[data-tab="explorer"]')?.classList.toggle('hidden', isSingle);
+  document.querySelector('.tab-btn[data-tab="logs"]')?.classList.toggle('hidden', isSingle);
+
+  // Overview headings & buttons
+  const headingEl = document.getElementById('accountsHeading');
+  if (headingEl) {
+    headingEl.innerHTML = isSingle
+      ? 'Account'
+      : `Configured Accounts (<span id="accountCountLabel">${state.totalAccounts}</span>/<span id="maxAccountsLabel">${state.maxAccounts}</span>)`;
+  }
+  const subTxt = document.getElementById('accountsSubtext');
+  if (subTxt) {
+    subTxt.innerHTML = isSingle
+      ? 'Connect your WorldQuant Brain account below. Settings, Data Explorer, and Live Logs are all inside your Account dashboard.'
+      : 'Click any account card or <strong>Open Dashboard</strong> to customize its own settings &amp; expressions. Credentials stay local in <code>data/accounts.json</code>.';
+  }
+  setHidden('btnClearQueues', isSingle);
+  const addBtn = document.getElementById('btnOpenAddAccount');
+  if (addBtn) {
+    addBtn.textContent = isSingle ? '+ Connect Account' : '+ Add Account';
+    addBtn.classList.toggle('hidden', isSingle && state.totalAccounts >= 1);
+  }
+  setHidden('accountsSlotsDivider', isSingle);
+  setHidden('accountsSlotsHeader', isSingle);
+  setHidden('liveSlotsContainer', isSingle);
+
+  // Inside Account Workspace: single-account controls + mount Explorer & Live Logs inside account
+  setHidden('btnBackToAccounts', isSingle);
+  setHidden('wsAccountSwitcher', isSingle);
+  setHidden('wsAccountTitle', !isSingle);
+  setHidden('wsModeBadge', isSingle);
+  setHidden('wsUseCustomWrap', isSingle);
+  setHidden('btnWsCopyGlobal', isSingle);
+  setHidden('btnWsResetGlobal', isSingle);
+  setHidden('explorerAccountSelect', isSingle);
+  setHidden('manualTargetAccount', isSingle);
+  setHidden('logAccountFilter', isSingle);
+  setHidden('historyAccountFilter', isSingle);
+  setHidden('globalClassicSettingsCard', isSingle);
+  setHidden('sharedMemoryWrap', isSingle);
+  setHidden('accEnabledWrap', isSingle);
+
+  const logsHeading = document.getElementById('logsPanelHeading');
+  if (logsHeading) logsHeading.textContent = isSingle ? 'Account Live Logs' : 'Live Multi-Account Logs';
+
+  const explorerInner = document.getElementById('explorerPanelInner');
+  const explorerTarget = document.getElementById(isSingle ? 'wsExplorerMount' : 'tab-explorer');
+  if (explorerInner && explorerTarget && explorerInner.parentElement !== explorerTarget) {
+    if (isSingle && !explorerInner.dataset.wsStyled) {
+      explorerInner.classList.add('card');
+      explorerInner.style.marginTop = '20px';
+      explorerInner.dataset.wsStyled = '1';
+    } else if (!isSingle && explorerInner.dataset.wsStyled) {
+      explorerInner.classList.remove('card');
+      explorerInner.style.marginTop = '';
+      delete explorerInner.dataset.wsStyled;
+    }
+    explorerTarget.appendChild(explorerInner);
+  }
+
+  const logsInner = document.getElementById('logsPanelInner');
+  const logsTarget = document.getElementById(isSingle ? 'wsLogsMount' : 'tab-logs');
+  if (logsInner && logsTarget && logsInner.parentElement !== logsTarget) {
+    if (isSingle && !logsInner.dataset.wsStyled) {
+      logsInner.classList.add('card');
+      logsInner.style.marginTop = '20px';
+      logsInner.dataset.wsStyled = '1';
+    } else if (!isSingle && logsInner.dataset.wsStyled) {
+      logsInner.classList.remove('card');
+      logsInner.style.marginTop = '';
+      delete logsInner.dataset.wsStyled;
+    }
+    logsTarget.appendChild(logsInner);
+  }
+}
+
 function renderState(state) {
   currentState = state;
+  const isSingle = state.maxAccounts === 1;
+  applySingleAccountModeLayout(state);
 
   const pill = document.getElementById('globalStatusPill');
   pill.textContent = state.globalStatus;
@@ -111,25 +274,12 @@ function renderState(state) {
   document.getElementById('kpiPromising').textContent = state.totalPromising;
   document.getElementById('kpiPassed').textContent = state.totalPassed;
   document.getElementById('kpiMemory').textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
-  const isSingleAccount = state.maxAccounts === 1;
-  document.getElementById('appMainTitle').textContent = isSingleAccount
-    ? 'WorldQuant Brain Personal Agent'
-    : 'WorldQuant Brain Multi-Account Agent';
-  document.getElementById('appSubtitle').textContent = isSingleAccount
-    ? 'Personal Classic Engine • Single Account (Up to 3 Concurrent Slots)'
-    : 'Local Simultaneous Classic Engine • Up to 10 Accounts (30 Concurrent Slots)';
-  document.getElementById('kpiAccountsSub').textContent = isSingleAccount
-    ? 'Personal single account'
-    : 'Max 10 local accounts';
   const memSub = document.getElementById('kpiMemorySub');
   if (memSub) {
-    memSub.textContent = isSingleAccount
-      ? 'Stored in tablet memory'
+    memSub.textContent = isSingle
+      ? 'Stored on this tablet'
       : (state.settings?.sharedMemory ? 'Global shared across IDs' : 'Per-account separate');
   }
-  const sharedWrap = document.getElementById('sharedMemoryWrap');
-  if (sharedWrap) sharedWrap.classList.toggle('hidden', isSingleAccount);
-
   const memLbl = document.getElementById('memoryCountLabel');
   if (memLbl) memLbl.textContent = state.totalMemoryCount ?? state.globalMemoryCount ?? 0;
   const lockBtn = document.getElementById('btnLockDashboard');
@@ -138,33 +288,24 @@ function renderState(state) {
   if (pinLbl) pinLbl.textContent = state.pinEnabled ? '(Active — Protected)' : '(Not set)';
   if (state.ota) renderOtaState(state.ota);
   if (state.access) renderAccessState(state.access);
-
-  const headingEl = document.getElementById('accountsHeading');
-  if (headingEl) {
-    headingEl.innerHTML = isSingleAccount
-      ? `My WorldQuant Account (<span id="accountCountLabel">${state.totalAccounts}</span>/1)`
-      : `Configured Accounts (<span id="accountCountLabel">${state.totalAccounts}</span>/${state.maxAccounts})`;
-  }
-  const subEl = document.getElementById('accountsSubtext');
-  if (subEl && isSingleAccount) {
-    subEl.innerHTML = 'Sign in with your own WorldQuant Brain account. Click <strong>Open Dashboard</strong> to customize categories, settings &amp; expressions.';
-  }
-
-  const addBtn = document.getElementById('btnOpenAddAccount');
-  if (isSingleAccount) {
-    addBtn.textContent = '+ Connect Account';
-    addBtn.style.display = state.totalAccounts >= 1 ? 'none' : 'inline-flex';
-    addBtn.disabled = state.totalAccounts >= 1;
-  } else {
-    addBtn.textContent = '+ Add Account';
-    addBtn.style.display = 'inline-flex';
-    addBtn.disabled = state.totalAccounts >= state.maxAccounts;
-  }
+  const accCountLbl = document.getElementById('accountCountLabel');
+  if (accCountLbl) accCountLbl.textContent = state.totalAccounts;
+  document.getElementById('btnOpenAddAccount').disabled = state.totalAccounts >= state.maxAccounts;
 
   renderAccounts(state.accounts);
-  renderLiveSlots(state.activeSlots);
+  if (!isSingle) renderLiveSlots(state.activeSlots);
   syncAccountDropdowns(state.accounts);
   renderScheduleBanner(state.schedule);
+
+  if (isSingle && state.accounts?.length === 1 && !selectedAccountId) {
+    selectedAccountId = state.accounts[0].id;
+    wsSettingsDirtyAccountId = null;
+    loadWsHistory(selectedAccountId);
+  }
+  if (selectedAccountId) {
+    const selAcc = state.accounts?.find(a => a.id === selectedAccountId);
+    if (selAcc?.authenticated) syncLiveSimulationOptions(selAcc.id);
+  }
   renderAccountWorkspaceLive(state);
 }
 
@@ -183,7 +324,7 @@ function renderAccounts(accounts) {
   const grid = document.getElementById('accountsGrid');
   if (!accounts || accounts.length === 0) {
     const emptyMsg = currentState?.maxAccounts === 1
-      ? 'No account connected yet. Click <strong>+ Connect Account</strong> to sign in with your WorldQuant Brain account.'
+      ? 'No account connected yet. Click <strong>+ Connect Account</strong> to log in with your WorldQuant Brain account.'
       : 'No accounts added yet. Click <strong>+ Add Account</strong> to add up to 10 WorldQuant Brain accounts.';
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1/-1;">${emptyMsg}</div>`;
     return;
@@ -210,13 +351,13 @@ function renderAccounts(accounts) {
       <div class="acc-actions">
         <button class="btn btn-primary btn-sm" onclick="openAccountWorkspace('${acc.id}')">📊 Open Dashboard</button>
         ${acc.status === 'RUNNING'
-          ? `<button class="btn btn-warn btn-sm" onclick="accAction('${acc.id}','pause')">Pause</button>
+      ? `<button class="btn btn-warn btn-sm" onclick="accAction('${acc.id}','pause')">Pause</button>
              <button class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">Stop</button>`
-          : acc.status === 'PAUSED'
-          ? `<button class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">Resume</button>
+      : acc.status === 'PAUSED'
+        ? `<button class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">Resume</button>
              <button class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">Stop</button>`
-          : `<button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
-        }
+        : `<button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
+    }
         <button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','test')">Test</button>
         <button class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','sync')">Sync</button>
         <button class="btn btn-secondary btn-sm" onclick="openEditAccount('${acc.id}')">Edit</button>
@@ -276,10 +417,16 @@ window.accAction = async (id, action) => {
   try {
     const res = await api(`/api/accounts/${id}/${action}`, 'POST');
     if (action === 'test' && res.success) {
+      syncedSimOptionsForAccount = null;
+      syncLiveSimulationOptions(id);
       alert(`Login OK! Connected as ${res.user?.id || 'User'}`);
     } else if (action === 'sync') {
+      syncedSimOptionsForAccount = null;
+      syncLiveSimulationOptions(id);
       alert(`Sync complete!\nFetched from Brain: ${res.totalFetched ?? 0}\nNew added to history: ${res.newAdded ?? 0}\nNew added to memory: ${res.newlyMemorized ?? 0}`);
       if (selectedAccountId === id) loadWsHistory(id);
+    } else if (action === 'start') {
+      syncLiveSimulationOptions(id);
     }
   } catch (e) {
     alert(`Action failed: ${e.message}`);
@@ -298,7 +445,7 @@ window.deleteAccount = async (id) => {
 window.openEditAccount = (id) => {
   const acc = currentState?.accounts?.find(a => a.id === id);
   if (!acc) return;
-  document.getElementById('modalTitle').textContent = 'Edit WorldQuant Account';
+  document.getElementById('modalTitle').textContent = currentState?.maxAccounts === 1 ? 'Edit Account' : 'Edit WorldQuant Account';
   document.getElementById('accEditId').value = acc.id;
   document.getElementById('accLabel').value = acc.label;
   document.getElementById('accEmail').value = acc.email;
@@ -311,9 +458,7 @@ window.openEditAccount = (id) => {
 };
 
 document.getElementById('btnOpenAddAccount').addEventListener('click', () => {
-  document.getElementById('modalTitle').textContent = currentState?.maxAccounts === 1
-    ? 'Connect WorldQuant Account'
-    : 'Add WorldQuant Account';
+  document.getElementById('modalTitle').textContent = currentState?.maxAccounts === 1 ? 'Connect WorldQuant Account' : 'Add WorldQuant Account';
   document.getElementById('accEditId').value = '';
   document.getElementById('accLabel').value = '';
   document.getElementById('accEmail').value = '';
@@ -417,8 +562,10 @@ document.getElementById('historyStatusFilter').addEventListener('change', loadHi
 document.getElementById('historySearch').addEventListener('input', loadHistory);
 
 // ── Explorer ─────────────────────────────────────────────────────────────────
+let lastExplorerDatasetId = null;
+
 document.getElementById('btnLoadCategories').addEventListener('click', async () => {
-  const accId = document.getElementById('explorerAccountSelect').value;
+  const accId = document.getElementById('explorerAccountSelect').value || selectedAccountId || currentState?.accounts?.[0]?.id || '';
   try {
     const cats = await api(`/api/categories?accountId=${encodeURIComponent(accId)}`);
     const box = document.getElementById('categoriesList');
@@ -427,33 +574,83 @@ document.getElementById('btnLoadCategories').addEventListener('click', async () 
 });
 
 window.loadDatasets = async (catId) => {
-  const accId = document.getElementById('explorerAccountSelect').value;
-  const dss = await api(`/api/datasets?category=${encodeURIComponent(catId)}&accountId=${encodeURIComponent(accId)}`);
-  document.getElementById('datasetsList').innerHTML = dss.map(d => `<div class="list-item" onclick="loadFields('${d.id}')"><span>${escapeHtml(d.name || d.id)}</span><span class="muted">${d.fieldCount || ''}</span></div>`).join('');
+  const accId = document.getElementById('explorerAccountSelect').value || selectedAccountId || currentState?.accounts?.[0]?.id || '';
+  try {
+    const dss = await api(`/api/datasets?category=${encodeURIComponent(catId)}&accountId=${encodeURIComponent(accId)}`);
+    document.getElementById('datasetsList').innerHTML = dss.map(d => `
+      <div class="list-item">
+        <div style="flex:1; cursor:pointer;" onclick="loadFields('${escapeHtml(d.id)}')">
+          <div><strong>${escapeHtml(d.name || d.id)}</strong></div>
+          <div class="muted">${d.fieldCount ?? '?'} fields • ${Number(d.alphaCount || 0).toLocaleString()} alphas</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="addDatasetToPriority('${escapeHtml(d.id)}')" title="Prioritize this dataset in Settings">+ Priority</button>
+      </div>`).join('');
+  } catch (e) { alert(e.message); }
 };
 
 window.loadFields = async (dsId) => {
-  const accId = document.getElementById('explorerAccountSelect').value;
-  const fields = await api(`/api/fields?dataset=${encodeURIComponent(dsId)}&accountId=${encodeURIComponent(accId)}`);
-  document.getElementById('fieldsList').innerHTML = fields.map(f => `
-    <div class="list-item">
-      <div><strong>${escapeHtml(f.id)}</strong> <span class="muted">(${f.type || 'MATRIX'})</span></div>
-      <button class="btn btn-primary btn-sm" onclick="queueField('${escapeHtml(f.id)}','${f.type || 'MATRIX'}','${escapeHtml(dsId)}')">+ Queue All</button>
-    </div>`).join('');
+  lastExplorerDatasetId = dsId;
+  const accId = document.getElementById('explorerAccountSelect').value || selectedAccountId || currentState?.accounts?.[0]?.id || '';
+  const order = document.getElementById('explorerFieldOrder')?.value || '-alphaCount';
+  const limit = document.getElementById('explorerFieldLimit')?.value || '50';
+  try {
+    const fields = await api(`/api/fields?dataset=${encodeURIComponent(dsId)}&accountId=${encodeURIComponent(accId)}&order=${encodeURIComponent(order)}&limit=${encodeURIComponent(limit)}`);
+    document.getElementById('fieldsList').innerHTML = fields.map((f, idx) => {
+      const cov = f.coverage != null ? `${Math.round(Number(f.coverage) * 100)}% cov` : '';
+      const stats = [
+        f.alphaCount != null ? `${Number(f.alphaCount).toLocaleString()} alphas` : null,
+        f.userCount != null ? `${Number(f.userCount).toLocaleString()} users` : null,
+        cov || null
+      ].filter(Boolean).join(' • ');
+      return `
+      <div class="list-item">
+        <div>
+          <div><strong>${idx + 1}. ${escapeHtml(f.id)}</strong> <span class="muted">(${f.type || 'MATRIX'})</span></div>
+          ${stats ? `<div class="muted" style="font-size:11px;">${escapeHtml(stats)}</div>` : ''}
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="queueField('${escapeHtml(f.id)}','${f.type || 'MATRIX'}','${escapeHtml(dsId)}')">${currentState?.maxAccounts === 1 ? '+ Queue Field' : '+ Queue All'}</button>
+      </div>`;
+    }).join('');
+  } catch (e) { alert(e.message); }
+};
+
+document.getElementById('explorerFieldOrder')?.addEventListener('change', () => {
+  if (lastExplorerDatasetId) window.loadFields(lastExplorerDatasetId);
+});
+document.getElementById('explorerFieldLimit')?.addEventListener('change', () => {
+  if (lastExplorerDatasetId) window.loadFields(lastExplorerDatasetId);
+});
+
+window.addDatasetToPriority = (datasetId) => {
+  const input = document.getElementById('wsCustomDatasets');
+  if (!input) return;
+  const list = input.value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!list.includes(datasetId)) list.unshift(datasetId);
+  input.value = list.join(', ');
+  if (typeof renderWsDatasetsList === 'function') renderWsDatasetsList();
+  alert(`Added "${datasetId}" to top of Sub-Datasets Priority! Click Save Account Settings to apply.`);
 };
 
 window.queueField = async (fieldId, fieldType, datasetId) => {
-  const res = await api('/api/queue/add-field', 'POST', { fieldId, fieldType, datasetId, accountId: 'ALL' });
-  alert(`Queued ${res.added} Classic formulas across enabled accounts.`);
+  const accountId = currentState?.maxAccounts === 1
+    ? (selectedAccountId || currentState?.accounts?.[0]?.id || 'ALL')
+    : 'ALL';
+  const res = await api('/api/queue/add-field', 'POST', { fieldId, fieldType, datasetId, accountId });
+  alert(currentState?.maxAccounts === 1
+    ? `Queued ${res.added} Classic formulas.`
+    : `Queued ${res.added} Classic formulas across enabled accounts.`);
 };
 
 document.getElementById('btnManualAddField').addEventListener('click', async () => {
   const fieldId = document.getElementById('manualFieldId').value.trim();
   if (!fieldId) return alert('Enter a field ID.');
+  const accountId = currentState?.maxAccounts === 1
+    ? (selectedAccountId || currentState?.accounts?.[0]?.id || 'ALL')
+    : document.getElementById('manualTargetAccount').value;
   const res = await api('/api/queue/add-field', 'POST', {
     fieldId,
     fieldType: document.getElementById('manualFieldType').value,
-    accountId: document.getElementById('manualTargetAccount').value
+    accountId
   });
   alert(`Queued ${res.added} Classic formulas.`);
 });
@@ -490,6 +687,10 @@ function renderCategoryCheckboxes(selectedCategories = [], containerId = 'catego
 
 // ── Per-Account Workspace ────────────────────────────────────────────────────
 function syncWsFieldsDisabledState() {
+  if (currentState?.maxAccounts === 1) {
+    document.getElementById('wsSettingsFields').classList.remove('ws-disabled-fields');
+    return;
+  }
   const useCustom = document.getElementById('wsUseCustomSettings').checked;
   document.getElementById('wsSettingsFields').classList.toggle('ws-disabled-fields', !useCustom);
 }
@@ -502,18 +703,24 @@ function populateWsSettingsForm(acc, forceSettings = null, forceUseCustom = null
   document.getElementById('wsSettingsAccountName').textContent = acc.label;
   document.getElementById('wsUseCustomSettings').checked = useCustom;
   document.getElementById('wsRegion').value = s.region || 'USA';
-  document.getElementById('wsUniverse').value = s.universe || 'TOP3000';
+  applyRegionUniverseOptions('wsRegion', 'wsUniverse', s.universe || 'TOP3000', 'wsNeutralization', s.neutralization || 'SUBINDUSTRY');
   document.getElementById('wsDelay').value = String(s.delay ?? 1);
   document.getElementById('wsDecay').value = s.decay ?? 0;
-  document.getElementById('wsNeutralization').value = s.neutralization || 'SUBINDUSTRY';
   document.getElementById('wsTruncation').value = s.truncation ?? 0.08;
   document.getElementById('wsAutoPilot').checked = autoPilotVal;
   document.getElementById('wsIncludeInverted').checked = Boolean(s.includeInverted);
   document.getElementById('wsDays').value = (s.days || []).join(', ');
   document.getElementById('wsCustomCategories').value = '';
+  const foEl = document.getElementById('wsFieldOrder');
+  if (foEl) foEl.value = s.fieldOrder || '-alphaCount';
+  const mfEl = document.getElementById('wsMaxFieldsPerDataset');
+  if (mfEl) mfEl.value = Number(s.maxFieldsPerDataset || 0);
+  const cdEl = document.getElementById('wsCustomDatasets');
+  if (cdEl) cdEl.value = Array.isArray(s.datasets) ? s.datasets.join(', ') : '';
 
   renderCheckboxList('wsOperatorsCheckboxes', MATRIX_OPS, s.operators || []);
   renderCategoryCheckboxes(s.categories || [], 'wsCategoriesCheckboxes');
+  if (typeof renderWsDatasetsList === 'function') renderWsDatasetsList();
   syncWsFieldsDisabledState();
 }
 
@@ -559,6 +766,12 @@ function renderAccountWorkspaceLive(state) {
   document.getElementById('accountsOverview').classList.add('hidden');
   document.getElementById('accountWorkspace').classList.remove('hidden');
 
+  const isSingle = state.maxAccounts === 1;
+  const wsAccTitle = document.getElementById('wsAccountTitle');
+  if (wsAccTitle) {
+    wsAccTitle.innerHTML = `<strong style="font-size:16px;">${escapeHtml(acc.label)}</strong><span class="muted">${escapeHtml(acc.email)} • ${acc.maxConcurrent} slots</span>`;
+  }
+
   const pill = document.getElementById('wsStatusPill');
   pill.textContent = acc.status;
   pill.className = `status-pill ${acc.status.toLowerCase()}`;
@@ -580,12 +793,14 @@ function renderAccountWorkspaceLive(state) {
       ? `<button type="button" class="btn btn-warn btn-sm" onclick="accAction('${acc.id}','pause')">⏸ Pause</button>
          <button type="button" class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
       : acc.status === 'PAUSED'
-      ? `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">▶ Resume</button>
+        ? `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','resume')">▶ Resume</button>
          <button type="button" class="btn btn-danger btn-sm" onclick="accAction('${acc.id}','stop')">⏹ Stop</button>`
-      : `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
+        : `<button type="button" class="btn btn-primary btn-sm" onclick="accAction('${acc.id}','start')" ${!acc.enabled ? 'disabled' : ''}>▶ Start</button>`
     }
     <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','test')">Test Login</button>
     <button type="button" class="btn btn-secondary btn-sm" onclick="accAction('${acc.id}','sync')">🔄 Sync</button>
+    ${isSingle ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openEditAccount('${acc.id}')">✏ Edit</button>
+    <button type="button" class="btn btn-danger btn-sm" onclick="deleteAccount('${acc.id}')">✕ Remove</button>` : ''}
     <button type="button" class="btn btn-danger btn-sm" onclick="clearSingleAccountMemory('${acc.id}')">🗑 Clear Memory</button>
   `;
 
@@ -664,6 +879,12 @@ function markWsCustomActive() {
 
 document.getElementById('wsSettingsFields').addEventListener('input', markWsCustomActive);
 document.getElementById('wsSettingsFields').addEventListener('change', markWsCustomActive);
+document.getElementById('wsRegion').addEventListener('change', () => {
+  applyRegionUniverseOptions('wsRegion', 'wsUniverse', null, 'wsNeutralization', null);
+});
+document.getElementById('setRegion').addEventListener('change', () => {
+  applyRegionUniverseOptions('setRegion', 'setUniverse', null, 'setNeutralization', null);
+});
 
 document.getElementById('btnWsCopyGlobal').addEventListener('click', () => {
   const acc = currentState?.accounts?.find(a => a.id === selectedAccountId);
@@ -711,6 +932,136 @@ document.getElementById('btnWsLoadLiveCategories').addEventListener('click', asy
   }
 });
 
+let loadedWsDatasets = [];
+
+function getWsOrderedDatasets() {
+  const txt = document.getElementById('wsCustomDatasets')?.value || '';
+  return Array.from(new Set(txt.split(',').map(s => s.trim()).filter(Boolean)));
+}
+
+function setWsOrderedDatasets(list) {
+  const el = document.getElementById('wsCustomDatasets');
+  if (el) el.value = Array.from(new Set(list.map(s => String(s).trim()).filter(Boolean))).join(', ');
+  renderWsDatasetsList();
+}
+
+function renderWsDatasetsList() {
+  const box = document.getElementById('wsDatasetsList');
+  if (!box) return;
+  const selected = getWsOrderedDatasets();
+  if (loadedWsDatasets.length === 0 && selected.length === 0) {
+    box.innerHTML = `<div class="empty-state" style="padding:10px;">Select category above &amp; click "Load Sub-Datasets" to choose/order datasets (shows alpha count &amp; field count).</div>`;
+    return;
+  }
+
+  const byId = new Map(loadedWsDatasets.map(d => [String(d.id), d]));
+  const items = [];
+  selected.forEach((id, idx) => {
+    const info = byId.get(id);
+    items.push({
+      id,
+      name: info?.name || id,
+      fieldCount: info?.fieldCount,
+      alphaCount: info?.alphaCount,
+      selected: true,
+      priority: idx + 1
+    });
+  });
+  for (const d of loadedWsDatasets) {
+    if (!selected.includes(String(d.id))) {
+      items.push({
+        id: String(d.id),
+        name: d.name || d.id,
+        fieldCount: d.fieldCount,
+        alphaCount: d.alphaCount,
+        selected: false,
+        priority: null
+      });
+    }
+  }
+
+  box.innerHTML = items.map(item => `
+    <div class="list-item" style="cursor:default;">
+      <label class="inline-check" style="flex:1; margin:0;">
+        <input type="checkbox" ${item.selected ? 'checked' : ''} onchange="toggleWsDataset('${escapeHtml(item.id)}', this.checked)" />
+        <span>
+          ${item.priority ? `<strong style="color:var(--primary);">#${item.priority}</strong> ` : ''}
+          <strong>${escapeHtml(item.name)}</strong>
+          <span class="muted">(${escapeHtml(item.id)}${item.fieldCount != null ? ` • ${item.fieldCount} fields` : ''}${item.alphaCount != null ? ` • ${Number(item.alphaCount).toLocaleString()} alphas` : ''})</span>
+        </span>
+      </label>
+      ${item.selected ? `
+        <div class="panel-actions">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="moveWsDataset('${escapeHtml(item.id)}', -1)" title="Move Up (Run Earlier)">↑</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="moveWsDataset('${escapeHtml(item.id)}', 1)" title="Move Down (Run Later)">↓</button>
+        </div>` : ''}
+    </div>
+  `).join('');
+}
+
+window.toggleWsDataset = (id, checked) => {
+  markWsCustomActive();
+  const list = getWsOrderedDatasets();
+  if (checked && !list.includes(id)) list.push(id);
+  else if (!checked) {
+    const idx = list.indexOf(id);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+  setWsOrderedDatasets(list);
+};
+
+window.moveWsDataset = (id, delta) => {
+  markWsCustomActive();
+  const list = getWsOrderedDatasets();
+  const idx = list.indexOf(id);
+  const nextIdx = idx + delta;
+  if (idx === -1 || nextIdx < 0 || nextIdx >= list.length) return;
+  [list[idx], list[nextIdx]] = [list[nextIdx], list[idx]];
+  setWsOrderedDatasets(list);
+};
+
+document.getElementById('btnWsLoadDatasets')?.addEventListener('click', async () => {
+  if (!selectedAccountId) return;
+  const checkedCats = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
+  const customCats = document.getElementById('wsCustomCategories').value.split(',').map(s => s.trim()).filter(Boolean);
+  const cats = Array.from(new Set([...checkedCats, ...customCats]));
+  const region = document.getElementById('wsRegion').value;
+  const universe = document.getElementById('wsUniverse').value;
+  const delay = document.getElementById('wsDelay').value;
+  const btn = document.getElementById('btnWsLoadDatasets');
+  btn.disabled = true;
+  btn.textContent = '⏳ Loading...';
+  try {
+    const targets = cats.length > 0 ? cats : [''];
+    const merged = [];
+    const seen = new Set();
+    for (const c of targets) {
+      const list = await api(`/api/datasets?accountId=${encodeURIComponent(selectedAccountId)}&category=${encodeURIComponent(c)}&region=${encodeURIComponent(region)}&universe=${encodeURIComponent(universe)}&delay=${encodeURIComponent(delay)}`);
+      for (const ds of list || []) {
+        if (ds?.id && !seen.has(ds.id)) {
+          seen.add(ds.id);
+          merged.push(ds);
+        }
+      }
+    }
+    merged.sort((a, b) => Number(b.alphaCount || 0) - Number(a.alphaCount || 0));
+    loadedWsDatasets = merged;
+    renderWsDatasetsList();
+  } catch (e) {
+    alert(`Could not load sub-datasets: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Load Sub-Datasets';
+  }
+});
+
+document.getElementById('btnWsClearDatasets')?.addEventListener('click', () => {
+  markWsCustomActive();
+  setWsOrderedDatasets([]);
+});
+
+document.getElementById('wsCustomDatasets')?.addEventListener('input', renderWsDatasetsList);
+
 document.getElementById('wsSettingsForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!selectedAccountId) return;
@@ -719,9 +1070,12 @@ document.getElementById('wsSettingsForm').addEventListener('submit', async (e) =
   const checkedCategories = Array.from(document.querySelectorAll('#wsCategoriesCheckboxes input:checked')).map(i => i.value);
   const customCategories = document.getElementById('wsCustomCategories').value.split(',').map(s => s.trim()).filter(Boolean);
   const categories = Array.from(new Set([...checkedCategories, ...customCategories]));
+  const datasets = getWsOrderedDatasets();
+  const fieldOrder = document.getElementById('wsFieldOrder')?.value || '-alphaCount';
+  const maxFieldsPerDataset = Math.max(Math.floor(Number(document.getElementById('wsMaxFieldsPerDataset')?.value || 0) || 0), 0);
 
   const payload = {
-    useCustomSettings: document.getElementById('wsUseCustomSettings').checked,
+    useCustomSettings: currentState?.maxAccounts === 1 ? true : document.getElementById('wsUseCustomSettings').checked,
     autoPilot: document.getElementById('wsAutoPilot').checked,
     settings: {
       region: document.getElementById('wsRegion').value,
@@ -733,7 +1087,10 @@ document.getElementById('wsSettingsForm').addEventListener('submit', async (e) =
       includeInverted: document.getElementById('wsIncludeInverted').checked,
       days,
       operators,
-      categories
+      categories,
+      datasets,
+      fieldOrder,
+      maxFieldsPerDataset
     }
   };
 
@@ -792,10 +1149,9 @@ function initSettingsUI(state) {
   document.getElementById('setCustomCategories').value = '';
 
   document.getElementById('setRegion').value = state.settings.region;
-  document.getElementById('setUniverse').value = state.settings.universe;
+  applyRegionUniverseOptions('setRegion', 'setUniverse', state.settings.universe, 'setNeutralization', state.settings.neutralization);
   document.getElementById('setDelay').value = String(state.settings.delay);
   document.getElementById('setDecay').value = state.settings.decay;
-  document.getElementById('setNeutralization').value = state.settings.neutralization;
   document.getElementById('setTruncation').value = state.settings.truncation;
   document.getElementById('setAutoPilot').checked = state.autoPilot;
   document.getElementById('setIncludeInverted').checked = state.settings.includeInverted;
@@ -985,7 +1341,7 @@ document.getElementById('btnInstallApp').addEventListener('click', async () => {
 
 if ('serviceWorker' in navigator && !window.__WQ_BRIDGE__) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js').catch(() => { });
   });
 }
 

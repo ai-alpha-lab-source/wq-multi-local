@@ -37,17 +37,17 @@
   </header>
 
   <section class="kpi-grid">
-    <div class="kpi-card">
+    <div id="kpiCardAccounts" class="kpi-card">
       <span class="kpi-label">Accounts Active</span>
       <strong id="kpiAccounts" class="kpi-val">0 / 0</strong>
       <span id="kpiAccountsSub" class="kpi-sub">Max 10 local accounts</span>
     </div>
-    <div class="kpi-card">
+    <div id="kpiCardSlots" class="kpi-card">
       <span class="kpi-label">Live Sim Slots</span>
       <strong id="kpiSlots" class="kpi-val">0 / 0</strong>
       <span class="kpi-sub">3 simultaneous per account</span>
     </div>
-    <div class="kpi-card">
+    <div id="kpiCardQueue" class="kpi-card">
       <span class="kpi-label">Total Queued</span>
       <strong id="kpiQueue" class="kpi-val">0</strong>
       <span class="kpi-sub">Classic time-series sweeps</span>
@@ -105,8 +105,8 @@
 
         <div id="accountsGrid" class="accounts-grid"></div>
 
-        <div class="section-divider"></div>
-        <div class="panel-header">
+        <div id="accountsSlotsDivider" class="section-divider"></div>
+        <div id="accountsSlotsHeader" class="panel-header">
           <h2>Simultaneous Active Simulation Slots</h2>
         </div>
         <div id="liveSlotsContainer" class="slots-grid">
@@ -120,6 +120,7 @@
           <div class="panel-actions">
             <button type="button" id="btnBackToAccounts" class="btn btn-secondary">← All Accounts</button>
             <select id="wsAccountSwitcher" style="min-width: 220px;"></select>
+            <div id="wsAccountTitle" class="hidden" style="display:flex; flex-direction:column;"></div>
             <span id="wsStatusPill" class="status-pill stopped">STOPPED</span>
             <span id="wsModeBadge" class="mode-badge">Global Settings</span>
           </div>
@@ -148,7 +149,7 @@
                 <button type="button" id="btnWsResetGlobal" class="btn btn-secondary btn-sm">Use Global</button>
               </div>
             </div>
-            <div class="form-row checkboxes">
+            <div id="wsUseCustomWrap" class="form-row checkboxes">
               <label class="inline-check"><input type="checkbox" id="wsUseCustomSettings" /> Enable Custom Settings for this account (override Global)</label>
             </div>
             <div id="wsSettingsFields">
@@ -229,6 +230,34 @@
                   <input type="text" id="wsCustomCategories" style="margin-top:8px;" placeholder="Optional extra category IDs (comma-separated)" />
                 </div>
               </div>
+              <div class="form-row">
+                <label>Field Priority Order
+                  <select id="wsFieldOrder">
+                    <option value="-alphaCount">Most Alphas First (-alphaCount)</option>
+                    <option value="-userCount">Most Users First (-userCount)</option>
+                    <option value="alphaCount">Least Alphas First (alphaCount)</option>
+                    <option value="-coverage">Highest Coverage (-coverage)</option>
+                  </select>
+                </label>
+                <label>Top Fields per Dataset (0 = All)
+                  <input type="number" id="wsMaxFieldsPerDataset" min="0" max="5000" step="10" value="0" placeholder="e.g. 100 or 150 (0 = All)" />
+                </label>
+              </div>
+              <div class="form-row">
+                <div>
+                  <div class="cat-header">
+                    <label style="margin:0;">Sub-Datasets Priority <span class="muted">(check &amp; order which dataset runs first)</span></label>
+                    <div class="panel-actions">
+                      <button type="button" id="btnWsLoadDatasets" class="btn btn-secondary btn-sm">🔄 Load Sub-Datasets</button>
+                      <button type="button" id="btnWsClearDatasets" class="btn btn-secondary btn-sm">Scan All Datasets</button>
+                    </div>
+                  </div>
+                  <div id="wsDatasetsList" class="list-box" style="max-height:200px; margin-top:6px;">
+                    <div class="empty-state" style="padding:10px;">Select category above &amp; click "Load Sub-Datasets" to choose/order datasets (shows alpha count &amp; field count).</div>
+                  </div>
+                  <input type="text" id="wsCustomDatasets" style="margin-top:8px;" placeholder="Selected/Priority Dataset IDs (comma-separated, runs in order)" />
+                </div>
+              </div>
             </div>
             <button type="submit" class="btn btn-primary">Save Account Settings</button>
           </form>
@@ -291,6 +320,9 @@
             <tbody id="wsHistoryBody"></tbody>
           </table>
         </div>
+
+        <div id="wsExplorerMount"></div>
+        <div id="wsLogsMount"></div>
       </div>
     </section>
 
@@ -333,39 +365,52 @@
 
     <!-- TAB 3: DATA EXPLORER -->
     <section id="tab-explorer" class="tab-panel">
-      <div class="panel-header">
-        <h2>Brain Data Explorer &amp; Manual Queue</h2>
-        <div class="filter-bar">
-          <select id="explorerAccountSelect"></select>
-          <button id="btnLoadCategories" class="btn btn-primary">Load Categories</button>
+      <div id="explorerPanelInner">
+        <div class="panel-header">
+          <h2>Brain Data Explorer &amp; Manual Queue</h2>
+          <div class="filter-bar">
+            <select id="explorerAccountSelect"></select>
+            <select id="explorerFieldOrder" title="Field Sort Order">
+              <option value="-alphaCount">Sort: Most Alphas</option>
+              <option value="-userCount">Sort: Most Users</option>
+              <option value="alphaCount">Sort: Least Alphas</option>
+              <option value="-coverage">Sort: Top Coverage</option>
+            </select>
+            <select id="explorerFieldLimit" title="How many fields to show">
+              <option value="50">Top 50</option>
+              <option value="100">Top 100</option>
+              <option value="150">Top 150</option>
+            </select>
+            <button id="btnLoadCategories" class="btn btn-primary">Load Categories</button>
+          </div>
         </div>
-      </div>
-      <div class="explorer-grid">
-        <div class="explorer-col">
-          <h3>1. Categories</h3>
-          <div id="categoriesList" class="list-box"><div class="empty-state">Click "Load Categories"</div></div>
+        <div class="explorer-grid">
+          <div class="explorer-col">
+            <h3>1. Categories</h3>
+            <div id="categoriesList" class="list-box"><div class="empty-state">Click "Load Categories"</div></div>
+          </div>
+          <div class="explorer-col">
+            <h3>2. Datasets</h3>
+            <div id="datasetsList" class="list-box"><div class="empty-state">Select a category</div></div>
+          </div>
+          <div class="explorer-col">
+            <h3>3. Data Fields</h3>
+            <div id="fieldsList" class="list-box"><div class="empty-state">Select a dataset</div></div>
+          </div>
         </div>
-        <div class="explorer-col">
-          <h3>2. Datasets</h3>
-          <div id="datasetsList" class="list-box"><div class="empty-state">Select a category</div></div>
-        </div>
-        <div class="explorer-col">
-          <h3>3. Data Fields</h3>
-          <div id="fieldsList" class="list-box"><div class="empty-state">Select a dataset</div></div>
-        </div>
-      </div>
-      <div class="manual-queue-box">
-        <h3>Quick Add Field ID to Classic Queue</h3>
-        <div class="filter-bar">
-          <input type="text" id="manualFieldId" placeholder="e.g. close, volume, fnd6_assets" />
-          <select id="manualFieldType">
-            <option value="MATRIX">MATRIX</option>
-            <option value="VECTOR">VECTOR</option>
-          </select>
-          <select id="manualTargetAccount">
-            <option value="ALL">All Enabled Accounts</option>
-          </select>
-          <button id="btnManualAddField" class="btn btn-primary">Queue Field</button>
+        <div class="manual-queue-box">
+          <h3>Quick Add Field ID to Classic Queue</h3>
+          <div class="filter-bar">
+            <input type="text" id="manualFieldId" placeholder="e.g. close, volume, fnd6_assets" />
+            <select id="manualFieldType">
+              <option value="MATRIX">MATRIX</option>
+              <option value="VECTOR">VECTOR</option>
+            </select>
+            <select id="manualTargetAccount">
+              <option value="ALL">All Enabled Accounts</option>
+            </select>
+            <button id="btnManualAddField" class="btn btn-primary">Queue Field</button>
+          </div>
         </div>
       </div>
     </section>
@@ -373,7 +418,7 @@
     <!-- TAB 4: CLASSIC SETTINGS & ALERTS -->
     <section id="tab-settings" class="tab-panel">
       <form id="settingsForm" class="settings-grid">
-        <div class="card">
+        <div id="globalClassicSettingsCard" class="card">
           <h2>Classic Simulation Parameters</h2>
           <div class="form-row">
             <label>Region
@@ -600,16 +645,18 @@
 
     <!-- TAB 6: LIVE LOGS -->
     <section id="tab-logs" class="tab-panel">
-      <div class="panel-header">
-        <h2>Live Multi-Account Logs</h2>
-        <div class="filter-bar">
-          <select id="logAccountFilter">
-            <option value="ALL">All Accounts</option>
-          </select>
-          <button id="btnClearLogs" class="btn btn-secondary">Clear View</button>
+      <div id="logsPanelInner">
+        <div class="panel-header">
+          <h2 id="logsPanelHeading">Live Multi-Account Logs</h2>
+          <div class="filter-bar">
+            <select id="logAccountFilter">
+              <option value="ALL">All Accounts</option>
+            </select>
+            <button id="btnClearLogs" type="button" class="btn btn-secondary">Clear View</button>
+          </div>
         </div>
+        <div id="logsContainer" class="logs-box"></div>
       </div>
-      <div id="logsContainer" class="logs-box"></div>
     </section>
   </main>
 
@@ -636,7 +683,7 @@
               <option value="1">1</option>
             </select>
           </label>
-          <label class="inline-check" style="margin-top: 22px;">
+          <label id="accEnabledWrap" class="inline-check" style="margin-top: 22px;">
             <input type="checkbox" id="accEnabled" checked /> Enabled for Start All
           </label>
         </div>

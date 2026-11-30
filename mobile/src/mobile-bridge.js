@@ -3,6 +3,13 @@ import { TabletStorage } from './storage.js';
 import { TabletMultiAccountManager } from './tablet-engine.js';
 import { TabletOtaUpdater } from './ota-updater.js';
 import { TabletAccessGate } from './access-gate.js';
+import {
+  checkOnline,
+  onNetworkChanged,
+  requestBackgroundPermissions,
+  startBackgroundService,
+  stopBackgroundService
+} from './platform.js';
 
 export function createTabletBridge(storage = new TabletStorage(), options = {}) {
   let manager = null;
@@ -14,17 +21,30 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
   const statusListeners = new Set();
   const logListeners = new Set();
 
-  async function syncWakeLock(globalStatus) {
+  async function syncWakeLock(snapshot) {
+    const globalStatus = snapshot?.globalStatus;
+    const isActive = globalStatus === 'RUNNING' || globalStatus === 'STOPPING';
+    if (isActive) {
+      const slotsCount = snapshot?.activeSlotsCount || 0;
+      const runCount = snapshot?.runningAccounts || 0;
+      await startBackgroundService(
+        'WQ Agent Running in Background',
+        `Active: ${runCount} account(s), ${slotsCount} slot(s) • Screen lock OK, stops if net drops`
+      );
+    } else if (globalStatus === 'STOPPED') {
+      await stopBackgroundService();
+    }
+
     try {
       if (globalStatus === 'RUNNING' && !wakeLock && globalThis.navigator?.wakeLock) {
         wakeLock = await globalThis.navigator.wakeLock.request('screen');
         wakeLock.addEventListener?.('release', () => { wakeLock = null; });
-      } else if (globalStatus !== 'RUNNING' && wakeLock) {
+      } else if (globalStatus === 'STOPPED' && wakeLock) {
         await wakeLock.release();
         wakeLock = null;
       }
     } catch {
-      // wakeLock optional
+      // wakeLock optional (ForegroundService + PARTIAL_WAKE_LOCK keeps CPU/Wi-Fi alive)
     }
   }
 
@@ -59,7 +79,7 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     });
 
     manager.on('status-update', (snapshot) => {
-      syncWakeLock(snapshot.globalStatus);
+      syncWakeLock(snapshot);
       const full = buildFullSnapshot(snapshot);
       for (const fn of statusListeners) fn(full);
     });
@@ -73,6 +93,13 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     });
 
     if (!options.skipNetworkInit) {
+      onNetworkChanged((connected) => {
+        if (!connected) {
+          manager.stopOfflineNow('Internet disconnected — simulations stopped. Turn internet ON and tap Start manually.');
+        } else {
+          manager.addSystemLog('info', 'Internet connected. Tap Start when ready to simulate.');
+        }
+      });
       await accessGate.evaluateAccess();
       await otaUpdater.init();
       accessTimer = setInterval(() => {
@@ -197,6 +224,10 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
       return await manager.getRunner(match[1]).testAuth();
     }
     if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/start$/)) && upperMethod === 'POST') {
+      if (!(await checkOnline())) {
+        throw makeHttpError(400, { success: false, error: 'Internet is OFF. Turn internet ON and tap Start.' });
+      }
+      await requestBackgroundPermissions();
       const r = manager.getRunner(match[1]);
       await r.start();
       return { success: true, account: r.getSnapshot() };
@@ -207,6 +238,10 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
       return { success: true, account: r.getSnapshot() };
     }
     if ((match = pathname.match(/^\/api\/accounts\/([^/]+)\/resume$/)) && upperMethod === 'POST') {
+      if (!(await checkOnline())) {
+        throw makeHttpError(400, { success: false, error: 'Internet is OFF. Turn internet ON and tap Start.' });
+      }
+      await requestBackgroundPermissions();
       const r = manager.getRunner(match[1]);
       r.resume();
       return { success: true, account: r.getSnapshot() };
@@ -240,9 +275,22 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     }
 
     // Global controls
-    if (pathname === '/api/start-all' && upperMethod === 'POST') return { success: true, results: await manager.startAll() };
+    if (pathname === '/api/start-all' && upperMethod === 'POST') {
+      if (!(await checkOnline())) {
+        throw makeHttpError(400, { success: false, error: 'Internet is OFF. Turn internet ON and tap Start All.' });
+      }
+      await requestBackgroundPermissions();
+      return { success: true, results: await manager.startAll() };
+    }
     if (pathname === '/api/pause-all' && upperMethod === 'POST') { manager.pauseAll(); return { success: true }; }
-    if (pathname === '/api/resume-all' && upperMethod === 'POST') { manager.resumeAll(); return { success: true }; }
+    if (pathname === '/api/resume-all' && upperMethod === 'POST') {
+      if (!(await checkOnline())) {
+        throw makeHttpError(400, { success: false, error: 'Internet is OFF. Turn internet ON and tap Start / Resume.' });
+      }
+      await requestBackgroundPermissions();
+      manager.resumeAll();
+      return { success: true };
+    }
     if (pathname === '/api/stop-all' && upperMethod === 'POST') {
       manager.stopAll({ clearQueue: Boolean(body?.clearQueue), unclaim: true });
       return { success: true };
@@ -265,6 +313,11 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     }
 
     // Explorer
+    if (pathname === '/api/simulation-options' && upperMethod === 'GET') {
+      const runner = manager.getAnyConnectedRunner(q.accountId);
+      const options = await runner.client.getSimulationOptions();
+      return { success: true, ...options };
+    }
     if (pathname === '/api/categories' && upperMethod === 'GET') {
       const runner = manager.getAnyConnectedRunner(q.accountId);
       const cats = await runner.client.getCategories();
@@ -272,19 +325,36 @@ export function createTabletBridge(storage = new TabletStorage(), options = {}) 
     }
     if (pathname === '/api/datasets' && upperMethod === 'GET') {
       const runner = manager.getAnyConnectedRunner(q.accountId);
-      return await runner.client.getDatasets(q.category, runner.getEffectiveSettings());
+      const eff = runner.getEffectiveSettings();
+      return await runner.client.getDatasets(q.category || '', {
+        region: q.region || eff.region,
+        universe: q.universe || eff.universe,
+        delay: q.delay !== undefined ? Number(q.delay) : eff.delay
+      });
     }
     if (pathname === '/api/fields' && upperMethod === 'GET') {
       if (!q.dataset) throw makeHttpError(400, { error: 'dataset is required' });
       const runner = manager.getAnyConnectedRunner(q.accountId);
       const settings = runner.getEffectiveSettings();
-      return await runner.client.getDataFields(q.dataset, {
-        region: settings.region,
-        universe: settings.universe,
-        delay: settings.delay,
-        order: q.order || '-alphaCount',
-        limit: Number(q.limit || 30)
-      });
+      const targetLimit = Math.min(Math.max(Number(q.limit || 50), 1), 200);
+      let offset = Math.max(Number(q.offset || 0), 0);
+      const order = q.order || settings.fieldOrder || '-alphaCount';
+      const all = [];
+      while (all.length < targetLimit) {
+        const batch = await runner.client.getDataFields(q.dataset, {
+          region: q.region || settings.region,
+          universe: q.universe || settings.universe,
+          delay: q.delay !== undefined ? Number(q.delay) : settings.delay,
+          order,
+          limit: Math.min(50, targetLimit - all.length),
+          offset
+        });
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        all.push(...batch);
+        offset += batch.length;
+        if (batch.length < 50) break;
+      }
+      return all;
     }
     if (pathname === '/api/queue/add-field' && upperMethod === 'POST') {
       const { fieldId, fieldType, datasetId, accountId } = body || {};

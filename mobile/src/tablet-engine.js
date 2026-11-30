@@ -1,8 +1,18 @@
 // Pure-JS / Capacitor Tablet Simulation Engine (100% In-Tablet Memory & Native HTTP)
 import { ClassicExpressionGenerator, DEFAULT_DAYS, MATRIX_OPERATORS } from '../../src/expression-generator.js';
-import { TinyEventEmitter, randomHex, toBase64, sha256Hex, nativeFetch, clearDomainCookies } from './platform.js';
+import {
+  TinyEventEmitter,
+  randomHex,
+  toBase64,
+  sha256Hex,
+  nativeFetch,
+  clearDomainCookies,
+  nativeSleep,
+  checkOnline,
+  isNetworkError
+} from './platform.js';
 
-export const MAX_ACCOUNTS = 10;
+export const MAX_ACCOUNTS = 1;
 
 const BRAIN_USER_AGENT = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
@@ -135,7 +145,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     const now = Date.now();
     const elapsed = now - this.lastRequestTime;
     if (elapsed < this.minIntervalMs) {
-      await new Promise(r => setTimeout(r, this.minIntervalMs - elapsed));
+      await nativeSleep(this.minIntervalMs - elapsed);
     }
     this.lastRequestTime = Date.now();
 
@@ -166,7 +176,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       const resetHeader = res.headers.get('ratelimit-reset');
       const waitSec = resetHeader ? Math.max(parseInt(resetHeader, 10) || 10, 3) : 10;
       this.log('warning', `Rate limit hit (429). Waiting ${waitSec}s before retrying...`);
-      await new Promise(r => setTimeout(r, (waitSec + 1) * 1000));
+      await nativeSleep((waitSec + 1) * 1000);
       if (retries > 0) return this.request(endpoint, options, retries - 1);
     }
 
@@ -177,6 +187,37 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     const res = await this.request('/data-categories');
     if (!res.ok) throw new Error(`Failed to fetch categories (${res.status})`);
     return await res.json();
+  }
+
+  async getSimulationOptions() {
+    const res = await this.request('/simulations', { method: 'OPTIONS' });
+    if (!res.ok) throw new Error(`Failed to fetch simulation options (${res.status})`);
+    const raw = await res.json();
+    const settingsChildren = raw?.actions?.POST?.settings?.children || {};
+    const equityNode = settingsChildren?.instrumentType?.choices?.EQUITY
+      || settingsChildren?.instrumentType?.children
+      || null;
+
+    const regions = {};
+    const regionChoices = equityNode?.region?.choices || settingsChildren?.region?.choices;
+    if (regionChoices && typeof regionChoices === 'object' && !Array.isArray(regionChoices)) {
+      for (const [regId, regVal] of Object.entries(regionChoices)) {
+        const universesRaw = regVal?.universe?.choices || regVal?.universe || [];
+        const delaysRaw = regVal?.delay?.choices || regVal?.delay || [];
+        const neutRaw = regVal?.neutralization?.choices || regVal?.neutralization || [];
+        const extractList = (src) => {
+          if (Array.isArray(src)) return src.map(x => (typeof x === 'object' ? (x.value ?? x.id) : x)).filter(x => x != null);
+          if (src && typeof src === 'object') return Object.keys(src);
+          return [];
+        };
+        regions[regId] = {
+          universes: extractList(universesRaw),
+          delays: extractList(delaysRaw).map(Number).filter(Number.isFinite),
+          neutralizations: extractList(neutRaw)
+        };
+      }
+    }
+    return { regions, rawAvailable: Object.keys(regions).length > 0 };
   }
 
   async getDatasets(categoryId, options = {}) {
@@ -191,11 +232,14 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     const res = await this.request(`/data-sets?${params.toString()}`);
     if (!res.ok) throw new Error(`Failed to fetch datasets (${res.status}): ${await res.text()}`);
     const data = await res.json();
-    return data.results || [];
+    const list = data.results || [];
+    // Sort datasets so highest alphaCount datasets appear first cleanly
+    return list.sort((a, b) => Number(b.alphaCount || 0) - Number(a.alphaCount || 0));
   }
 
   async getDataFields(datasetId, options = {}) {
     const limit = Math.min(Number(options.limit || 30), 50);
+    const offset = Math.max(Number(options.offset || 0), 0);
     const params = new URLSearchParams({
       'dataset.id': datasetId,
       delay: String(options.delay ?? 1),
@@ -203,7 +247,8 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       region: options.region || 'USA',
       universe: options.universe || 'TOP3000',
       order: options.order || '-alphaCount',
-      limit: String(limit)
+      limit: String(limit),
+      offset: String(offset)
     });
     const res = await this.request(`/data-fields?${params.toString()}`);
     if (!res.ok) throw new Error(`Failed to fetch fields for ${datasetId} (${res.status}): ${await res.text()}`);
@@ -238,7 +283,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       body: payloadStr
     });
     if (res.status >= 500 && res.status < 600) {
-      await new Promise(r => setTimeout(r, 1500));
+      await nativeSleep(1500);
       res = await this.request('/simulations', {
         method: 'POST',
         body: payloadStr
@@ -273,7 +318,7 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       const retryAfter = Number(res.headers.get('retry-after') || 0);
       if (res.status === 202 || retryAfter > 0) {
         const waitMs = Math.min(Math.max((retryAfter || 2) * 1000, 1000), 10000);
-        await new Promise(r => setTimeout(r, waitMs));
+        await nativeSleep(waitMs);
         continue;
       }
       if (!res.ok) throw new Error(`Check submission failed (${res.status})`);
@@ -451,7 +496,7 @@ export class TabletDedupRegistry {
 
   static normalize(code) {
     if (!code || typeof code !== 'string') return '';
-    return code.trim().replace(/\s+/g, '');
+    return code.trim().replace(/\s+/g, '').replace(/;+$/, '');
   }
 
   static getCompositeKey(code, settings = null) {
@@ -713,6 +758,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.notifier = sharedContext.notifier;
     this.globalMemory = sharedContext.globalMemory || null;
     this.isSharedMemoryEnabled = sharedContext.isSharedMemoryEnabled || (() => false);
+    this.onNetworkDisconnect = sharedContext.onNetworkDisconnect || null;
 
     this.historyKey = `acc:${this.id}:history`;
     this.promisingKey = `acc:${this.id}:promising`;
@@ -741,9 +787,11 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.datasets = [];
     this.currentCategoryIdx = Number(this.dedupRegistry.cursor.categoryIdx) || 0;
     this.currentDatasetIdx = Number(this.dedupRegistry.cursor.datasetIdx) || 0;
+    this.currentFieldOffset = 0;
     this.isFetchingData = false;
     this._explorationVersion = 0;
     this._syncedThisSession = false;
+    this._lastSyncedAt = 0;
     this._consecutiveSimErrors = 0;
     this._needsStaggerInit = !this.dedupRegistry.cursor.lastUpdated;
 
@@ -853,7 +901,10 @@ export class TabletAccountRunner extends TinyEventEmitter {
       ...this.customSettings,
       days: Array.isArray(this.customSettings.days) ? [...this.customSettings.days] : [...(base.days || [])],
       operators: Array.isArray(this.customSettings.operators) ? [...this.customSettings.operators] : [...(base.operators || [])],
-      categories: Array.isArray(this.customSettings.categories) ? [...this.customSettings.categories] : [...(base.categories || [])]
+      categories: Array.isArray(this.customSettings.categories) ? [...this.customSettings.categories] : [...(base.categories || [])],
+      datasets: Array.isArray(this.customSettings.datasets) ? [...this.customSettings.datasets] : [...(base.datasets || [])],
+      fieldOrder: this.customSettings.fieldOrder || base.fieldOrder || '-alphaCount',
+      maxFieldsPerDataset: Math.max(Number(this.customSettings.maxFieldsPerDataset ?? base.maxFieldsPerDataset ?? 0) || 0, 0)
     };
   }
 
@@ -947,18 +998,46 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.emitLog('info', `Started Classic simulation pool (${this.maxConcurrent} slots).`);
     this.emitStatus();
 
-    if (!this._syncedThisSession) {
+    const needsSync = !this._syncedThisSession || !this._lastSyncedAt || (Date.now() - this._lastSyncedAt > 2 * 60 * 1000);
+    if (needsSync) {
       try {
         await this.syncAlphasFromBrain();
       } catch (e) {
         this.emitLog('warning', `Auto-sync before start failed: ${e.message}`);
       }
+    } else {
+      this.pruneMemorizedFromQueue();
     }
 
     if (this.queue.length === 0 && this.getEffectiveAutoPilot()) {
       await this.replenishQueue();
     }
     this.checkAndFillSlots();
+  }
+
+  pruneMemorizedFromQueue() {
+    if (!this.queue || this.queue.length === 0) return 0;
+    const before = this.queue.length;
+    const kept = [];
+    for (const item of this.queue) {
+      const s = item?.settings || this.getEffectiveSettings();
+      const isSim = item?.code && (
+        this.dedupRegistry.hasSimulated(item.code, s) ||
+        (this.isSharedMemory() && this.globalMemory.hasSimulated(item.code, s))
+      );
+      if (isSim) {
+        this.releasePendingClaim(item.code, s);
+      } else if (item?.code) {
+        kept.push(item);
+      }
+    }
+    this.queue = kept;
+    const removed = before - kept.length;
+    if (removed > 0) {
+      this.emitLog('info', `Skipped ${removed} already-simulated item(s) from queue.`);
+      this.emitStatus();
+    }
+    return removed;
   }
 
   pause() {
@@ -1019,6 +1098,21 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.emitLog('info', `Cleared ${unsimulated.length} queued item(s).`);
     this.emitStatus();
     return unsimulated.length;
+  }
+
+  forceStopOffline(reason = 'Internet disconnected — simulations stopped.') {
+    if (this.status === 'STOPPED') return;
+    this.status = 'STOPPED';
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (slot && !slot.simId && slot.code) {
+        const itemSettings = slot.settings || this.getEffectiveSettings();
+        this.releasePendingClaim(slot.code, itemSettings);
+      }
+      this.slots[i] = null;
+    }
+    this.emitLog('warning', reason);
+    this.emitStatus();
   }
 
   stop(options = {}) {
@@ -1093,6 +1187,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
     this.datasets = [];
     this.currentCategoryIdx = 0;
     this.currentDatasetIdx = 0;
+    this.currentFieldOffset = 0;
     this._needsStaggerInit = true;
     this.dedupRegistry.setCursor(0, 0);
     this.dedupRegistry.flushCursor();
@@ -1123,11 +1218,27 @@ export class TabletAccountRunner extends TinyEventEmitter {
     return selectedCategories.map(id => ({ id, name: id }));
   }
 
+  resolveDatasets(fetchedDatasets, selectedDatasets = []) {
+    if (!Array.isArray(selectedDatasets) || selectedDatasets.length === 0) return fetchedDatasets;
+    const byId = new Map(fetchedDatasets.map(d => [String(d?.id || '').toLowerCase(), d]));
+    const ordered = [];
+    for (const rawId of selectedDatasets) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      const found = byId.get(id.toLowerCase());
+      if (found) ordered.push(found);
+      else if (this.categories.length <= 1) ordered.push({ id, name: id });
+    }
+    return ordered;
+  }
+
   async replenishQueue() {
     if (this.isFetchingData) return;
     this.isFetchingData = true;
     const version = this._explorationVersion;
     const settings = this.getEffectiveSettings();
+    const fieldOrder = settings.fieldOrder || '-alphaCount';
+    const maxFields = Math.max(Number(settings.maxFieldsPerDataset || 0) || 0, 0);
 
     try {
       if (this.categories.length === 0) {
@@ -1163,37 +1274,68 @@ export class TabletAccountRunner extends TinyEventEmitter {
         if (this.datasets.length === 0) {
           const fetchedDatasets = await this.client.getDatasets(cat.id, settings);
           if (version !== this._explorationVersion) return;
-          this.datasets = fetchedDatasets;
+          this.datasets = this.resolveDatasets(fetchedDatasets, settings.datasets);
         }
 
         if (this.currentDatasetIdx < this.datasets.length) {
           const ds = this.datasets[this.currentDatasetIdx];
-          this.currentDatasetIdx++;
-          this.dedupRegistry.setCursor(this.currentCategoryIdx, this.currentDatasetIdx);
+          let dsDone = false;
 
           try {
-            const fields = await this.client.getDataFields(ds.id, {
-              region: settings.region,
-              universe: settings.universe,
-              delay: settings.delay,
-              order: '-alphaCount',
-              limit: 25
-            });
-            if (version !== this._explorationVersion) return;
-
-            for (const f of fields) {
-              const fullField = { ...f, dataset: ds, category: cat };
-              const exprs = this.generator.generateForField(fullField, settings);
-              const unsimulated = exprs.filter(e => !this.isAlreadyMemorized(e.code, e.settings));
-              if (unsimulated.length > 0) {
-                const added = this.addExpressionsToQueue(unsimulated);
-                found += added;
-                this.dedupRegistry.markFieldExplored(fullField.id);
-                if (found >= 30) break;
+            while (found < 30 && this.status === 'RUNNING' && version === this._explorationVersion) {
+              if (maxFields > 0 && this.currentFieldOffset >= maxFields) {
+                dsDone = true;
+                break;
               }
+              const pageLimit = maxFields > 0 ? Math.min(50, maxFields - this.currentFieldOffset) : 50;
+              const fields = await this.client.getDataFields(ds.id, {
+                region: settings.region,
+                universe: settings.universe,
+                delay: settings.delay,
+                order: fieldOrder,
+                limit: pageLimit,
+                offset: this.currentFieldOffset
+              });
+              if (version !== this._explorationVersion) return;
+              if (!Array.isArray(fields) || fields.length === 0) {
+                dsDone = true;
+                break;
+              }
+
+              let consumed = 0;
+              for (const f of fields) {
+                consumed++;
+                const fullField = { ...f, dataset: ds, category: cat };
+                const exprs = this.generator.generateForField(fullField, settings);
+                const unsimulated = exprs.filter(e => !this.isAlreadyMemorized(e.code, e.settings));
+                this.dedupRegistry.markFieldExplored(fullField.id);
+                if (unsimulated.length > 0) {
+                  const added = this.addExpressionsToQueue(unsimulated);
+                  found += added;
+                  if (found >= 30) break;
+                }
+                if (maxFields > 0 && (this.currentFieldOffset + consumed) >= maxFields) {
+                  dsDone = true;
+                  break;
+                }
+              }
+
+              if (dsDone || (consumed >= fields.length && fields.length < pageLimit)) {
+                dsDone = true;
+                break;
+              }
+              this.currentFieldOffset += consumed;
+              if (found >= 30) break;
             }
           } catch (err) {
             this.emitLog('warning', `Skipping dataset ${ds.id}: ${err.message}`);
+            dsDone = true;
+          }
+
+          if (dsDone) {
+            this.currentDatasetIdx++;
+            this.currentFieldOffset = 0;
+            this.dedupRegistry.setCursor(this.currentCategoryIdx, this.currentDatasetIdx);
           }
         }
 
@@ -1201,6 +1343,7 @@ export class TabletAccountRunner extends TinyEventEmitter {
           this.datasets = [];
           this.currentCategoryIdx++;
           this.currentDatasetIdx = 0;
+          this.currentFieldOffset = 0;
           this.dedupRegistry.setCursor(this.currentCategoryIdx, this.currentDatasetIdx);
         }
       }
@@ -1278,8 +1421,10 @@ export class TabletAccountRunner extends TinyEventEmitter {
       const startTime = Date.now();
       const timeoutMs = 10 * 60 * 1000;
       while (Date.now() - startTime < timeoutMs) {
-        await new Promise(r => setTimeout(r, 3000));
+        await nativeSleep(3000);
+        if (this.status === 'STOPPED') return;
         const poll = await this.client.pollSimulation(simId);
+        if (this.status === 'STOPPED') return;
         if (poll.status === 'COMPLETE') {
           simResult = poll;
           break;
@@ -1368,6 +1513,17 @@ export class TabletAccountRunner extends TinyEventEmitter {
     } catch (e) {
       hadError = true;
       if (!submittedToBrain) this.releasePendingClaim(item.code, settings);
+      if (this.status === 'STOPPED') return;
+
+      if (isNetworkError(e) && !(await checkOnline())) {
+        if (this.onNetworkDisconnect) {
+          this.onNetworkDisconnect('Internet disconnected — simulations stopped. Turn internet ON and tap Start manually.');
+        } else {
+          this.forceStopOffline();
+        }
+        return;
+      }
+
       this._consecutiveSimErrors++;
       this.lastError = e.message;
       this.emitLog('error', `[Slot ${slotIndex + 1}] Simulation error (${item.code}): ${e.message}`);
@@ -1376,6 +1532,11 @@ export class TabletAccountRunner extends TinyEventEmitter {
         this.emitLog('warning', `Paused automatically after 3 consecutive errors. Check settings/logs: ${e.message}`);
       }
     } finally {
+      if (this.status === 'STOPPED') {
+        this.slots[slotIndex] = null;
+        this.emitStatus();
+        return;
+      }
       this.slots[slotIndex] = null;
       this.emitStatus();
       if (this.status === 'STOPPING') {
@@ -1386,9 +1547,8 @@ export class TabletAccountRunner extends TinyEventEmitter {
         }
       } else if (this.status === 'RUNNING') {
         if (hadError) {
-          setTimeout(() => {
-            if (this.status === 'RUNNING') this.checkAndFillSlots();
-          }, 3000);
+          await nativeSleep(3000);
+          if (this.status === 'RUNNING') this.checkAndFillSlots();
         } else {
           this.checkAndFillSlots();
         }
@@ -1451,6 +1611,8 @@ export class TabletAccountRunner extends TinyEventEmitter {
     }
 
     this._syncedThisSession = true;
+    this._lastSyncedAt = Date.now();
+    this.pruneMemorizedFromQueue();
     this.history.sort((a, b) => new Date(b.dateSimulated || 0) - new Date(a.dateSimulated || 0));
     this.promisingAlphas.sort((a, b) => (b.sharpe || 0) - (a.sharpe || 0));
     this.dedupRegistry.save();
@@ -1480,6 +1642,9 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       days: [...DEFAULT_DAYS],
       operators: MATRIX_OPERATORS.map(o => o.id),
       categories: [],
+      datasets: [],
+      fieldOrder: '-alphaCount',
+      maxFieldsPerDataset: 0,
       sharedMemory: false,
       includeInverted: false
     };
@@ -1583,7 +1748,8 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       getAutoPilot: () => this.autoPilot,
       notifier: this.notifier,
       globalMemory: this.globalMemory,
-      isSharedMemoryEnabled: () => this.settings.sharedMemory === true
+      isSharedMemoryEnabled: () => this.settings.sharedMemory === true,
+      onNetworkDisconnect: (reason) => this.stopOfflineNow(reason)
     });
 
     runner.on('log', (entry) => {
@@ -1601,7 +1767,11 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
   }
 
   addAccount({ label, email, password, maxConcurrent = 3, enabled = true }) {
-    if (this.accountsConfig.length >= MAX_ACCOUNTS) throw new Error(`Maximum of ${MAX_ACCOUNTS} accounts reached.`);
+    if (this.accountsConfig.length >= MAX_ACCOUNTS) {
+      throw new Error(MAX_ACCOUNTS === 1
+        ? 'Personal app supports 1 WorldQuant Brain account. Edit or remove your current account first.'
+        : `Maximum of ${MAX_ACCOUNTS} accounts reached.`);
+    }
     const cleanEmail = (email || '').trim();
     const cleanPassword = (password || '').trim();
     if (!cleanEmail || !cleanPassword) throw new Error('Email and password are required.');
@@ -1692,6 +1862,33 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
     this.emit('status-update', this.getGlobalSnapshot());
   }
 
+  addSystemLog(level, message) {
+    const entry = {
+      level,
+      message,
+      accountId: 'system',
+      accountLabel: 'System',
+      timestamp: new Date().toISOString()
+    };
+    this.logs.unshift(entry);
+    if (this.logs.length > 400) this.logs.pop();
+    this.emit('log', entry);
+  }
+
+  stopOfflineNow(reason = 'Internet disconnected — simulations stopped. Turn internet ON and tap Start manually.') {
+    let anyActive = false;
+    for (const r of this.runners.values()) {
+      if (r.status !== 'STOPPED') {
+        anyActive = true;
+        r.forceStopOffline(reason);
+      }
+    }
+    if (!anyActive) {
+      this.addSystemLog('warning', 'Internet disconnected.');
+    }
+    this.emit('status-update', this.getGlobalSnapshot());
+  }
+
   stopAll(options = {}) {
     for (const r of this.runners.values()) r.stop(options);
     this.emit('status-update', this.getGlobalSnapshot());
@@ -1718,10 +1915,12 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
 
   _sanitizeSettingsPatch(s = {}, target = {}) {
     const out = { ...target };
-    const fields = ['region', 'universe', 'delay', 'decay', 'neutralization', 'truncation', 'pasteurization', 'unitHandling', 'nanHandling', 'sharedMemory', 'includeInverted', 'autoPilot'];
+    const fields = ['region', 'universe', 'delay', 'decay', 'neutralization', 'truncation', 'pasteurization', 'unitHandling', 'nanHandling', 'fieldOrder', 'maxFieldsPerDataset', 'sharedMemory', 'includeInverted', 'autoPilot'];
     for (const key of fields) {
       if (s[key] !== undefined) {
         if (['delay', 'decay', 'truncation'].includes(key)) out[key] = Number(s[key]);
+        else if (key === 'maxFieldsPerDataset') out[key] = Math.max(Math.floor(Number(s[key]) || 0), 0);
+        else if (key === 'fieldOrder') out[key] = ['-alphaCount', '-userCount', 'alphaCount', '-coverage'].includes(s[key]) ? s[key] : '-alphaCount';
         else if (['includeInverted', 'sharedMemory', 'autoPilot'].includes(key)) out[key] = Boolean(s[key]);
         else out[key] = s[key];
       }
@@ -1733,6 +1932,9 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
     if (Array.isArray(s.operators)) out.operators = s.operators;
     if (Array.isArray(s.categories)) {
       out.categories = Array.from(new Set(s.categories.map(c => String(c).trim()).filter(Boolean)));
+    }
+    if (Array.isArray(s.datasets)) {
+      out.datasets = Array.from(new Set(s.datasets.map(d => String(d).trim()).filter(Boolean)));
     }
     return out;
   }
@@ -1748,7 +1950,10 @@ export class TabletMultiAccountManager extends TinyEventEmitter {
       prev.pasteurization !== next.pasteurization ||
       prev.unitHandling !== next.unitHandling ||
       prev.nanHandling !== next.nanHandling ||
+      (prev.fieldOrder || '-alphaCount') !== (next.fieldOrder || '-alphaCount') ||
+      Number(prev.maxFieldsPerDataset || 0) !== Number(next.maxFieldsPerDataset || 0) ||
       JSON.stringify(prev.categories || []) !== JSON.stringify(next.categories || []) ||
+      JSON.stringify(prev.datasets || []) !== JSON.stringify(next.datasets || []) ||
       JSON.stringify(prev.days || []) !== JSON.stringify(next.days || []) ||
       JSON.stringify(prev.operators || []) !== JSON.stringify(next.operators || []) ||
       Boolean(prev.includeInverted) !== Boolean(next.includeInverted)

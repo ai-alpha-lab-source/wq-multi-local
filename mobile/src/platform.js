@@ -2,6 +2,96 @@
 import { Capacitor, CapacitorCookies, CapacitorHttp, registerPlugin } from '@capacitor/core';
 
 const DirectHttp = registerPlugin('DirectHttp');
+const Background = registerPlugin('Background');
+
+export function nativeSleep(ms) {
+  const delay = Math.max(0, Number(ms) || 0);
+  if (Capacitor?.isNativePlatform?.() && Capacitor?.isPluginAvailable?.('Background')) {
+    return Background.sleep({ ms: Math.max(1, Math.round(delay)) }).catch(
+      () => new Promise(r => setTimeout(r, delay))
+    );
+  }
+  return new Promise(r => setTimeout(r, delay));
+}
+
+export async function requestBackgroundPermissions() {
+  if (!Capacitor?.isNativePlatform?.() || !Capacitor?.isPluginAvailable?.('Background')) {
+    return { notifications: true, batteryOptimizationIgnored: true };
+  }
+  try {
+    return await Background.requestPermissions();
+  } catch {
+    return { notifications: false, batteryOptimizationIgnored: false };
+  }
+}
+
+export async function startBackgroundService(title, text) {
+  if (!Capacitor?.isNativePlatform?.() || !Capacitor?.isPluginAvailable?.('Background')) return;
+  try {
+    await Background.startService({ title, text });
+  } catch {
+    // ignore if unsupported
+  }
+}
+
+export async function stopBackgroundService() {
+  if (!Capacitor?.isNativePlatform?.() || !Capacitor?.isPluginAvailable?.('Background')) return;
+  try {
+    await Background.stopService();
+  } catch {
+    // ignore
+  }
+}
+
+export async function checkOnline() {
+  if (Capacitor?.isNativePlatform?.() && Capacitor?.isPluginAvailable?.('Background')) {
+    try {
+      const res = await Background.isOnline();
+      return Boolean(res?.connected);
+    } catch {
+      // fall through
+    }
+  }
+  return globalThis.navigator?.onLine !== false;
+}
+
+export function onNetworkChanged(handler) {
+  const cleanups = [];
+  if (Capacitor?.isNativePlatform?.() && Capacitor?.isPluginAvailable?.('Background')) {
+    const p = Background.addListener?.('networkChanged', (ev) => {
+      if (typeof ev?.connected === 'boolean') handler(ev.connected);
+    });
+    Promise.resolve(p).then(handle => {
+      if (handle?.remove) cleanups.push(() => handle.remove());
+    }).catch(() => {});
+  }
+  if (typeof globalThis.window?.addEventListener === 'function') {
+    const onOff = () => handler(false);
+    const onOn = () => handler(true);
+    globalThis.window.addEventListener('offline', onOff);
+    globalThis.window.addEventListener('online', onOn);
+    cleanups.push(() => {
+      globalThis.window.removeEventListener('offline', onOff);
+      globalThis.window.removeEventListener('online', onOn);
+    });
+  }
+  return () => cleanups.forEach(fn => { try { fn(); } catch {} });
+}
+
+export function isNetworkError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('unable to resolve host') ||
+    msg.includes('network is unreachable') ||
+    msg.includes('failed to connect') ||
+    msg.includes('software caused connection abort') ||
+    msg.includes('connection reset') ||
+    msg.includes('no address associated with hostname') ||
+    msg.includes('timed out')
+  );
+}
 
 export class TinyEventEmitter {
   constructor() {
