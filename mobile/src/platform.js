@@ -1,5 +1,5 @@
 // Pure-JS / Capacitor Native Platform Utilities (Zero Node dependencies)
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor, CapacitorCookies, CapacitorHttp } from '@capacitor/core';
 
 export class TinyEventEmitter {
   constructor() {
@@ -110,6 +110,15 @@ export function sha256Hex(message) {
   return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
 }
 
+export async function clearDomainCookies(url) {
+  if (!Capacitor?.isNativePlatform?.() || !url) return;
+  try {
+    await CapacitorCookies?.clearCookies?.({ url });
+  } catch {
+    // ignore cookie cleanup errors on unsupported webviews
+  }
+}
+
 export async function nativeFetch(url, options = {}) {
   const isNative = Boolean(Capacitor?.isNativePlatform?.());
   if (!isNative) {
@@ -117,17 +126,10 @@ export async function nativeFetch(url, options = {}) {
   }
 
   const headers = { ...(options.headers || {}) };
-  let data = options.body;
-  if (typeof data === 'string') {
-    const ct = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '';
-    if (ct.toLowerCase().includes('application/json')) {
-      try {
-        data = JSON.parse(data);
-      } catch {
-        // keep string
-      }
-    }
+  if (!Object.keys(headers).some(k => k.toLowerCase() === 'accept')) {
+    headers['Accept'] = 'application/json, text/plain, */*';
   }
+  const data = options.body;
 
   const res = await CapacitorHttp.request({
     url,

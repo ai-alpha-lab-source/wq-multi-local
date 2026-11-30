@@ -1,8 +1,10 @@
 // Pure-JS / Capacitor Tablet Simulation Engine (100% In-Tablet Memory & Native HTTP)
 import { ClassicExpressionGenerator, DEFAULT_DAYS, MATRIX_OPERATORS } from '../../src/expression-generator.js';
-import { TinyEventEmitter, randomHex, toBase64, sha256Hex, nativeFetch } from './platform.js';
+import { TinyEventEmitter, randomHex, toBase64, sha256Hex, nativeFetch, clearDomainCookies } from './platform.js';
 
 export const MAX_ACCOUNTS = 10;
+
+const BRAIN_USER_AGENT = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
 function getLocalDateKey(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
@@ -16,15 +18,11 @@ function getLocalDateKey(d = new Date()) {
 function extractSessionCookie(setCookieHeader) {
   if (!setCookieHeader) return null;
   const raw = String(setCookieHeader);
-  const parts = raw.split(/,\s*(?=[A-Za-z0-9_.-]+=)/);
-  const pairs = [];
-  for (const part of parts) {
-    const kv = part.split(';')[0]?.trim();
-    if (kv && kv.includes('=')) pairs.push(kv);
-  }
-  if (pairs.length > 0) return pairs.join('; ');
+  // WorldQuant Brain auth relies on the JWT `t=` cookie; keep it clean like PC `setCookie.split(';')[0]`.
   const tokenMatch = raw.match(/(?:^|[,\s])(t=[^;\s,]+)/);
-  return tokenMatch ? tokenMatch[1] : null;
+  if (tokenMatch) return tokenMatch[1];
+  const firstKv = raw.split(';')[0]?.trim();
+  return firstKv && firstKv.includes('=') ? firstKv : null;
 }
 
 export class TabletWorldQuantClient extends TinyEventEmitter {
@@ -76,11 +74,16 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
     this._authPromise = (async () => {
       try {
         this.log('info', `Authenticating with Brain API (${this.email})...`);
+        await clearDomainCookies(this.baseUrl);
         const authHeader = 'Basic ' + toBase64(`${this.email}:${this.password}`);
 
         const res = await nativeFetch(`${this.baseUrl}/authentication`, {
           method: 'POST',
-          headers: { Authorization: authHeader }
+          headers: {
+            Authorization: authHeader,
+            Accept: 'application/json, text/plain, */*',
+            'User-Agent': BRAIN_USER_AGENT
+          }
         });
 
         if (res.status === 201 || res.status === 200) {
@@ -141,6 +144,8 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       : `${this.baseUrl}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
 
     const headers = {
+      Accept: 'application/json, text/plain, */*',
+      'User-Agent': BRAIN_USER_AGENT,
       ...(this.cookie ? { Cookie: this.cookie } : {}),
       ...(options.headers || {})
     };
@@ -207,14 +212,17 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
   }
 
   async postSimulation(expression, customSettings = {}) {
+    const rawDelay = Number(customSettings.delay ?? 1);
+    const rawDecay = Number(customSettings.decay ?? 0);
+    const rawTruncation = Number(customSettings.truncation ?? 0.08);
     const settings = {
       instrumentType: 'EQUITY',
       region: customSettings.region || 'USA',
       universe: customSettings.universe || 'TOP3000',
-      delay: Number(customSettings.delay ?? 1),
-      decay: Number(customSettings.decay ?? 0),
+      delay: Number.isFinite(rawDelay) ? rawDelay : 1,
+      decay: Number.isFinite(rawDecay) && rawDecay >= 0 ? rawDecay : 0,
       neutralization: customSettings.neutralization || 'SUBINDUSTRY',
-      truncation: Number(customSettings.truncation ?? 0.08),
+      truncation: Number.isFinite(rawTruncation) && rawTruncation > 0 ? rawTruncation : 0.08,
       pasteurization: customSettings.pasteurization || 'ON',
       unitHandling: customSettings.unitHandling || 'VERIFY',
       nanHandling: customSettings.nanHandling || 'ON',
@@ -223,16 +231,27 @@ export class TabletWorldQuantClient extends TinyEventEmitter {
       language: 'FASTEXPR',
       visualization: false
     };
-    const res = await this.request('/simulations', {
+    const payloadStr = JSON.stringify({ type: 'REGULAR', settings, regular: String(expression) });
+
+    let res = await this.request('/simulations', {
       method: 'POST',
-      body: JSON.stringify({ type: 'REGULAR', settings, regular: expression })
+      body: payloadStr
     });
+    if (res.status >= 500 && res.status < 600) {
+      await new Promise(r => setTimeout(r, 1500));
+      res = await this.request('/simulations', {
+        method: 'POST',
+        body: payloadStr
+      });
+    }
     if (res.status === 201) {
       const location = res.headers.get('location');
       const simId = location ? location.replace(/\/+$/, '').split('/').pop() : null;
       return { simId, location, settings };
     }
-    throw new Error(`Simulation failed to submit (${res.status}): ${await res.text()}`);
+    const errBody = await res.text();
+    const ctx = `${settings.region}/${settings.universe}/d${settings.delay}/k${settings.decay}/${settings.neutralization}/t${settings.truncation}`;
+    throw new Error(`Simulation failed to submit (${res.status}) [${ctx}]: ${errBody}`);
   }
 
   async pollSimulation(simId) {
